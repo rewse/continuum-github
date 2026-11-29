@@ -1,11 +1,13 @@
 """Tests for the GitHub client."""
 
 import json
+from collections.abc import Sequence
 
 import httpx
 import pytest
 
 from continuum_github.github import GitHub
+from continuum_github.github import _backoff_delay
 
 
 def _client(handler) -> httpx.Client:
@@ -236,7 +238,7 @@ def test_ensure_labels_paginates_existing_labels() -> None:
 
 def test_errors_raise_http_status_error() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(500, json={})
+        return httpx.Response(422, json={})
 
     gh = _github(handler)
     with pytest.raises(httpx.HTTPStatusError):
@@ -273,6 +275,7 @@ def _paced_github(handler, fake: _FakeTime) -> GitHub:
         sleep=fake.sleep,
         clock=fake.clock,
         now=fake.wall_clock,
+        rand=lambda: 0.5,
     )
 
 
@@ -470,3 +473,158 @@ def test_an_asctime_retry_after_is_read_as_utc() -> None:
     # 30 seconds before the date, which is GMT like every HTTP date.
     headers = {"Retry-After": "Sun Nov  6 08:49:37 1994"}
     assert _sleeps_after(headers, wall=784111747.0) == [30.0]
+
+
+def _answering(
+    answers: Sequence[httpx.Response | type[httpx.TransportError]], calls: list
+):
+    """Returns a handler that records each request and plays answers in order.
+
+    An answer that is an exception class is raised; the last answer repeats.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        answer = answers[min(len(calls), len(answers)) - 1]
+        if isinstance(answer, httpx.Response):
+            return answer
+        raise answer("transient", request=request)
+
+    return handler
+
+
+def test_backoff_delay_scales_and_caps() -> None:
+    assert _backoff_delay(0, lambda: 1.0) == 2.0
+    assert _backoff_delay(2, lambda: 1.0) == 8.0
+    assert _backoff_delay(5, lambda: 1.0) == 30.0
+    assert _backoff_delay(1, lambda: 0.0) == 0.0
+
+
+def test_get_retries_server_error_with_backoff() -> None:
+    fake = _FakeTime()
+    calls: list = []
+    answers = [httpx.Response(503), httpx.Response(200, json=[])]
+    gh = _paced_github(_answering(answers, calls), fake)
+    assert gh.issues() == []
+    assert len(calls) == 2
+    assert fake.sleeps == [1.0]
+
+
+def test_server_error_backoff_doubles_then_gives_up() -> None:
+    fake = _FakeTime()
+    calls: list = []
+    gh = _paced_github(_answering([httpx.Response(504)], calls), fake)
+    with pytest.raises(httpx.HTTPStatusError):
+        gh.issues()
+    assert len(calls) == 4
+    assert fake.sleeps == [1.0, 2.0, 4.0]
+
+
+def test_patch_retries_server_error() -> None:
+    fake = _FakeTime()
+    calls: list = []
+    answers = [httpx.Response(502), httpx.Response(200, json={})]
+    gh = _paced_github(_answering(answers, calls), fake)
+    gh.update_issue(1, state="open")
+    assert [r.method for r in calls] == ["PATCH", "PATCH"]
+    assert fake.sleeps == [1.0]
+
+
+def test_graphql_query_retries_server_error() -> None:
+    fake = _FakeTime()
+    calls: list = []
+    canonical = {
+        "canonical": {
+            "number": 7,
+            "repository": {"nameWithOwner": "example-org/continuum"},
+        }
+    }
+    answers = [httpx.Response(504), httpx.Response(200, json=_graphql([canonical]))]
+    gh = _paced_github(_answering(answers, calls), fake)
+    assert gh.duplicate_canonical(1) == 7
+    assert len(calls) == 2
+    assert fake.sleeps == [1.0]
+
+
+def test_creation_posts_do_not_retry_server_errors() -> None:
+    fake = _FakeTime()
+    calls: list = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, json=[])
+        return httpx.Response(504)
+
+    # min_write_interval=0 keeps write pacing out of fake.sleeps.
+    gh = GitHub(
+        _client(handler),
+        "example-org/continuum",
+        min_write_interval=0,
+        sleep=fake.sleep,
+        rand=lambda: 0.5,
+    )
+    for call in (
+        lambda: gh.create_issue("t", "b", ["new"]),
+        lambda: gh.comment(1, "b"),
+        lambda: gh.ensure_labels({"new": ("1D76DB", "New finding")}),
+    ):
+        with pytest.raises(httpx.HTTPStatusError):
+            call()
+    assert [r.method for r in calls if r.method == "POST"] == ["POST"] * 3
+    assert fake.sleeps == []
+
+
+def test_unlisted_server_error_is_not_retried() -> None:
+    fake = _FakeTime()
+    calls: list = []
+    gh = _paced_github(_answering([httpx.Response(501)], calls), fake)
+    with pytest.raises(httpx.HTTPStatusError):
+        gh.issues()
+    assert len(calls) == 1
+    assert fake.sleeps == []
+
+
+def test_transport_error_retries_then_succeeds() -> None:
+    fake = _FakeTime()
+    calls: list = []
+    answers = [httpx.ConnectTimeout, httpx.Response(200, json=[])]
+    gh = _paced_github(_answering(answers, calls), fake)
+    assert gh.issues() == []
+    assert len(calls) == 2
+    assert fake.sleeps == [1.0]
+
+
+def test_transport_error_raises_after_retries() -> None:
+    fake = _FakeTime()
+    calls: list = []
+    gh = _paced_github(_answering([httpx.ReadTimeout], calls), fake)
+    with pytest.raises(httpx.ReadTimeout):
+        gh.issues()
+    assert len(calls) == 4
+    assert fake.sleeps == [1.0, 2.0, 4.0]
+
+
+def test_creation_post_transport_error_raises_immediately() -> None:
+    fake = _FakeTime()
+    calls: list = []
+    gh = _paced_github(_answering([httpx.ConnectError], calls), fake)
+    with pytest.raises(httpx.ConnectError):
+        gh.comment(1, "b")
+    assert len(calls) == 1
+    assert fake.sleeps == []
+
+
+def test_rate_limit_and_server_error_share_attempts() -> None:
+    fake = _FakeTime()
+    calls: list = []
+    answers = [
+        httpx.Response(429, headers={"Retry-After": "1"}),
+        httpx.Response(503),
+        httpx.Response(200, json=[]),
+    ]
+    gh = _paced_github(_answering(answers, calls), fake)
+    assert gh.issues() == []
+    assert len(calls) == 3
+    # The rate-limit wait, then 0.5 * 2.0 * 2**1 for the second attempt.
+    assert fake.sleeps == [1.0, 2.0]
