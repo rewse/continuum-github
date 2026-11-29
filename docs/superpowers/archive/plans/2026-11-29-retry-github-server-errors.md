@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3.13、httpx、pytest（`httpx.MockTransport`）
 
-**Spec:** `docs/superpowers/specs/2026-11-29-retry-github-server-errors-design.md`
+**Spec:** `docs/superpowers/archive/specs/2026-11-29-retry-github-server-errors-design.md`
 
 ## Global Constraints
 
