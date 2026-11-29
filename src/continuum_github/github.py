@@ -1,6 +1,7 @@
 """Minimal GitHub client for the finding issues of one repository."""
 
 import math
+import random
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC
@@ -18,6 +19,11 @@ _DEFAULT_WAIT = 60.0
 _MIN_WAIT = 1.0
 _MAX_WAIT = 15 * 60.0
 _MAX_RETRIES = 3
+# Server errors worth retrying: GitHub answers these when it is briefly
+# overloaded or a backend times out.
+_RETRYABLE_STATUSES = frozenset({500, 502, 503, 504})
+_BACKOFF_BASE = 2.0
+_BACKOFF_CAP = 30.0
 _DUPLICATE_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
@@ -110,6 +116,15 @@ def _retry_delay(response: httpx.Response, now: Callable[[], float]) -> float:
     return min(max(delay, _MIN_WAIT), _MAX_WAIT)
 
 
+def _backoff_delay(attempt: int, rand: Callable[[], float]) -> float:
+    """Returns seconds to wait before retrying a server or transport error.
+
+    Full jitter: a random share of an exponential bound, so that clients
+    that failed together do not retry together.
+    """
+    return rand() * min(_BACKOFF_CAP, _BACKOFF_BASE * 2**attempt)
+
+
 class GitHub:
     """Client scoped to one repository. Errors surface as httpx.HTTPStatusError."""
 
@@ -121,6 +136,7 @@ class GitHub:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         now: Callable[[], float] = time.time,
+        rand: Callable[[], float] = random.random,
     ) -> None:
         self._client = client
         self._repository = repository
@@ -130,6 +146,7 @@ class GitHub:
         self._sleep = sleep
         self._clock = clock
         self._now = now
+        self._rand = rand
         self._last_write: float | None = None
 
     def issues(self) -> list[dict[str, Any]]:
@@ -181,7 +198,9 @@ class GitHub:
             fields["state"] = state
         if state_reason is not None:
             fields["state_reason"] = state_reason
-        response = self._request("PATCH", f"{self._base}/issues/{number}", json=fields)
+        response = self._request(
+            "PATCH", f"{self._base}/issues/{number}", json=fields, retry_errors=True
+        )
         response.raise_for_status()
 
     def comment(self, number: int, body: str) -> None:
@@ -206,6 +225,7 @@ class GitHub:
                     "number": number,
                 },
             },
+            retry_errors=True,
         )
         response.raise_for_status()
         payload = response.json()
@@ -245,22 +265,41 @@ class GitHub:
             created += 1
         return created
 
-    def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        """Sends a request, pacing writes and retrying rate-limited responses.
+    def _request(
+        self, method: str, url: str, *, retry_errors: bool = False, **kwargs: Any
+    ) -> httpx.Response:
+        """Sends a request, pacing writes and retrying transient failures.
 
+        Rate-limited responses are always retried. Server errors and
+        transport errors are retried with jittered backoff only for GET or
+        when retry_errors is set, because a create can succeed on the server
+        before a 504 reaches the client, and sending it again duplicates it.
         Request and response bodies are never logged because they contain
         vulnerability details.
         """
         mutating = method in _MUTATING_METHODS
+        retryable = retry_errors or method == "GET"
         for attempt in range(_MAX_RETRIES + 1):
             if mutating:
                 self._pace_write()
-            response = self._client.request(method, url, headers=_HEADERS, **kwargs)
-            if mutating:
-                self._last_write = self._clock()
-            if attempt == _MAX_RETRIES or not _is_rate_limited(response):
+            try:
+                response = self._client.request(method, url, headers=_HEADERS, **kwargs)
+            except httpx.TransportError:
+                if not retryable or attempt == _MAX_RETRIES:
+                    raise
+                self._sleep(_backoff_delay(attempt, self._rand))
+                continue
+            finally:
+                if mutating:
+                    self._last_write = self._clock()
+            if attempt == _MAX_RETRIES:
                 return response
-            self._sleep(_retry_delay(response, self._now))
+            if _is_rate_limited(response):
+                self._sleep(_retry_delay(response, self._now))
+            elif retryable and response.status_code in _RETRYABLE_STATUSES:
+                self._sleep(_backoff_delay(attempt, self._rand))
+            else:
+                return response
         raise AssertionError("unreachable")
 
     def _pace_write(self) -> None:
