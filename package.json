@@ -5,6 +5,7 @@
     "visual-explainer": "0.15.0"
   },
   "overrides": {
+    "cross-spawn": "7.1.1",
     "image-size": "2.0.4",
     "minimatch": "11.0.9",
     "ws": "8.23.1"
