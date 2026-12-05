@@ -249,7 +249,7 @@ Use the GitHub controls:
 
 ## Issue statuses and labels
 
-The state of an issue is its [issue status](https://docs.github.com/en/issues/tracking-your-work-with-issues/learning-about-issues/about-issue-statuses), which GitHub shows in the issue's header, in the issue list, and on the repository's board. Issue statuses have been in public preview since 2026-11-23. The status changes like this:
+The state of an issue is its [issue status](https://docs.github.com/en/issues/tracking-your-work-with-issues/learning-about-issues/about-issue-statuses), which GitHub shows in the issue's header, in the issue list, and on the repository's board. Issue statuses are in public preview. The status changes like this:
 
 | Event | Status | Set by |
 |---|---|---|
@@ -286,10 +286,14 @@ stateDiagram-v2
   InReview --> Todo: found again, back to the status before In review
   InReview --> InProgress: found again, back to the status before In review
   InReview --> Closed: missed by the next completed scan too (Done)
-  Backlog --> Closed: owner closes, or finding withdrawn (Not planned)
-  Todo --> Closed: owner closes, or finding withdrawn (Not planned)
-  InProgress --> Closed: owner closes, or finding withdrawn (Not planned)
-  InReview --> Closed: owner closes, or finding withdrawn (Not planned)
+  Backlog --> Closed: owner closes (status of the close reason)
+  Todo --> Closed: owner closes (status of the close reason)
+  InProgress --> Closed: owner closes (status of the close reason)
+  InReview --> Closed: owner closes (status of the close reason)
+  Backlog --> Closed: finding withdrawn (Not planned)
+  Todo --> Closed: finding withdrawn (Not planned)
+  InProgress --> Closed: finding withdrawn (Not planned)
+  InReview --> Closed: finding withdrawn (Not planned)
   Closed --> Backlog: found by a scan that started after the close
   InProgress: In progress
   InReview: In review
@@ -312,7 +316,7 @@ Earlier versions marked the state with the labels `new`, `wip`, and `pending`. E
 - A closed issue without a status gets the status of its close reason: Done, Not planned, or Duplicate. A duplicate gets Duplicate only when sync knows the issue it duplicates; otherwise it stays without a status.
 - A closed issue that still has a state label loses it.
 
-The job log counts the moved issues as `migrated=`. Issues already moved are left alone. When `migrated=0` and no issue has a state label, you can delete the label definitions:
+The job log counts the moved issues as `migrated=`. Issues already moved are left alone. On a repository with many issues, the first sync may need more than one run to finish the move, because writes are paced and each later run continues where the last one stopped. When `migrated=0` and no issue has a state label, you can delete the label definitions:
 
 ```sh
 gh label delete new --repo example-org/security-findings --yes
