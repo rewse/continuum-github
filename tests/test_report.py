@@ -1067,6 +1067,63 @@ def test_add_content_security_policy_drops_refresh_and_csp_meta(meta) -> None:
     )
 
 
+_REFRESH = '<meta http-equiv="refresh" content="0; url=https://example.com/a">'
+
+
+@pytest.mark.parametrize(
+    ("body", "kept"),
+    [
+        (_REFRESH, ""),
+        (f"<svg><style>{_REFRESH}</style></svg>", "<svg><style></style></svg>"),
+        (f"<svg><script>{_REFRESH}</script></svg>", "<svg><script></script></svg>"),
+        (f"<math><style>{_REFRESH}</style></math>", "<math><style></style></math>"),
+        (f"<style>{_REFRESH}</style>", "<style></style>"),
+        (f"<!--{_REFRESH}-->", "<!---->"),
+        ("<svg><style><META HTTP-EQUIV=Refresh CONTENT=0></style></svg>", None),
+        ("<svg><style><meta content='0' http-equiv='refresh'></style></svg>", None),
+        ('<svg><style><meta content="a>b" http-equiv=refresh></style></svg>', None),
+        ('<svg><style><meta a"b c="x>y" http-equiv=refresh></style></svg>', None),
+        ("<svg><style><meta\nhttp-equiv\n=\nrefresh\tcontent=0></style></svg>", None),
+        ("<svg><style><meta/http-equiv=refresh/content=0/></style></svg>", None),
+        ("<svg><style><meta x=1http-equiv=refresh></style></svg>", "keep"),
+        ("<svg><style><meta http-equiv=&#114;efresh></style></svg>", None),
+        ("<svg><style><meta http-equiv=x-ua-compatible></style></svg>", None),
+        (
+            "<svg><style><me<meta http-equiv=a>ta http-equiv=refresh></style></svg>",
+            None,
+        ),
+    ],
+)
+def test_add_content_security_policy_drops_http_equiv_meta_anywhere(body, kept) -> None:
+    script = _kit_script("reply.js", "kit.js")
+    html = add_content_security_policy(_kit_page(body=body), SKILL_DIR)
+    assert html is not None
+    if kept == "keep":
+        assert body in html
+        return
+    if kept is None:
+        kept = "<svg><style></style></svg>"
+    assert html == f"<!doctype html>\n<html><head>{_csp_meta(script)}</head>" + (
+        f"<body>{kept}{script}</body></html>"
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<meta name="description" content="http-equiv">',
+        '<meta name="viewport" content="width=device-width">',
+        "<svg><metadata http-equiv=refresh></metadata></svg>",
+        "<p>&lt;meta http-equiv=refresh&gt;</p>",
+        "<meta http&#45;equiv=refresh>",
+    ],
+)
+def test_add_content_security_policy_keeps_other_meta_and_text(body) -> None:
+    html = add_content_security_policy(_kit_page(body=body), SKILL_DIR)
+    assert html is not None
+    assert body in html
+
+
 def test_add_content_security_policy_goes_before_anything_else_in_the_head() -> None:
     script = _kit_script("reply.js", "kit.js")
     page = f"<!--<head>--><script>alert(1)</script><head></head>{script}"
