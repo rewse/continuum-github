@@ -2,7 +2,7 @@
   "private": true,
   "name": "continuum-report",
   "dependencies": {
-    "visual-explainer": "0.15.0"
+    "visual-explainer": "0.16.0"
   },
   "overrides": {
     "cross-spawn": "7.1.1",
