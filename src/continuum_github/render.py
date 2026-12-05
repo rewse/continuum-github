@@ -8,7 +8,6 @@ from continuum_github.models import Severity
 from continuum_github.state import IssueState
 from continuum_github.state import render_state
 
-STATUS_LABELS = frozenset({"new", "pending", "wip"})
 URGENT = "urgent"
 SOURCE_LABELS = frozenset({"code-review", "code-vuln", "pentest"})
 SITE_PREFIX = "site:"
@@ -81,14 +80,13 @@ def site_label(domain: str) -> str:
     return f"{SITE_PREFIX}{domain}"
 
 
-def issue_labels(detection: Detection, status: str = "new") -> list[str]:
+def issue_labels(detection: Detection) -> list[str]:
     """Returns the labels of a finding issue.
 
-    The order is status, severity, source, repo, then site for a pentest
-    finding and urgent for an urgent one.
+    The order is severity, source, repo, then site for a pentest finding and
+    urgent for an urgent one.
     """
     labels = [
-        status,
         severity_label(detection.severity),
         detection.source,
         repo_label(detection.repository),

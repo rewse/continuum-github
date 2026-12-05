@@ -18,21 +18,34 @@ from continuum_github.render import REVALIDATED_FIXED
 from continuum_github.render import REVALIDATED_STILL
 from continuum_github.render import REVALIDATION_FAILED
 from continuum_github.render import SITE_PREFIX
-from continuum_github.render import STATUS_LABELS
 from continuum_github.render import URGENT
 from continuum_github.render import severity_label
 from continuum_github.render import site_label
 from continuum_github.render import urgent_notice
 from continuum_github.state import IssueState
+from continuum_github.statuses import BACKLOG
+from continuum_github.statuses import DONE
+from continuum_github.statuses import IN_REVIEW
+from continuum_github.statuses import NOT_PLANNED
+from continuum_github.statuses import StatusMap
 
 Close = Literal["completed", "not_planned"]
 
 _SEVERITY_PREFIX = "severity:"
 _FAILED_JOBS = ("FAILED", "STOPPED")
+_CLOSE_STATUSES: Mapping[Close, str] = {
+    "completed": DONE,
+    "not_planned": NOT_PLANNED,
+}
 
 
 @dataclass(frozen=True)
 class Update:
+    """The changes to one issue.
+
+    status is the status name to set, or None to leave the status as it is.
+    """
+
     number: int
     state: IssueState
     add_labels: frozenset[str] = frozenset()
@@ -41,6 +54,7 @@ class Update:
     reopen: bool = False
     comments: tuple[str, ...] = ()
     revalidate: bool = False
+    status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -52,11 +66,13 @@ class SyncPlan:
 class _Draft:
     """Accumulates the changes to one issue before they become an Update."""
 
-    def __init__(self, record: Record, mention: str) -> None:
+    def __init__(self, record: Record, statuses: StatusMap, mention: str) -> None:
         self.record = record
         self.urgent_notice = urgent_notice(mention)
         self.state = record.state
         self.labels = set(record.labels)
+        self.initial_status = statuses.name_of(record.status_id)
+        self.status = self.initial_status
         self.close: Close | None = None
         self.reopen = False
         self.comments: list[str] = []
@@ -77,22 +93,23 @@ class _Draft:
             self.comments.append(text)
 
     def set_status(self, status: str) -> None:
-        self.labels -= STATUS_LABELS
-        self.labels.add(status)
+        self.status = status
 
     def do_close(self, reason: Close, auto_closed: str, text: str) -> None:
         self.close = reason
-        self.set(auto_closed=auto_closed)
+        self.set_status(_CLOSE_STATUSES[reason])
+        self.set(auto_closed=auto_closed, pending_from=None)
         self.comment(text)
 
     def do_reopen(self, text: str) -> None:
         self.reopen = True
-        self.set_status("new")
+        self.set_status(BACKLOG)
         self.set(
             misses=0,
             auto_closed=None,
             revalidation_job=None,
             revalidation_done=False,
+            pending_from=None,
         )
         self.comment(text)
 
@@ -101,6 +118,15 @@ class _Draft:
             self.comment(self.urgent_notice)
         add = frozenset(self.labels - self.record.labels)
         remove = frozenset(self.record.labels - self.labels)
+        # A close or reopen always names its status, so the issue gets the
+        # status sync planned whatever GitHub would pick.
+        status = (
+            self.status
+            if self.status != self.initial_status
+            or self.close is not None
+            or self.reopen
+            else None
+        )
         changed = (
             self.state != self.record.state
             or add
@@ -109,6 +135,7 @@ class _Draft:
             or self.reopen
             or self.comments
             or self.revalidate
+            or status is not None
         )
         if not changed:
             return None
@@ -121,6 +148,7 @@ class _Draft:
             reopen=self.reopen,
             comments=tuple(self.comments),
             revalidate=self.revalidate,
+            status=status,
         )
 
 
@@ -139,19 +167,16 @@ def _reopenable(draft: _Draft) -> bool:
 def _note_owner_action(draft: _Draft) -> None:
     """Brings the state in line with the owner's changes to the issue.
 
-    An open issue labeled wip keeps only that status label, since the owner
-    added it. An open issue with a revalidation was reopened by the owner,
-    so a later completed close revalidates again. An open issue with the
-    bot's close marker was reopened by the owner; one reopened from a
-    withdrawn close stays open while the finding is withdrawn. A closed
-    issue whose close reason differs from the bot's was closed again by the
-    owner.
+    An open issue with a revalidation was reopened by the owner, so a later
+    completed close revalidates again. An open issue with the bot's close
+    marker was reopened by the owner; one reopened from a withdrawn close
+    stays open while the finding is withdrawn. A closed issue whose close
+    reason differs from the bot's was closed again by the owner.
     """
-    if draft.record.open:
-        if "wip" in draft.labels:
-            draft.set_status("wip")
-        if draft.state.revalidation_job is not None or draft.state.revalidation_done:
-            draft.set(revalidation_job=None, revalidation_done=False)
+    if draft.record.open and (
+        draft.state.revalidation_job is not None or draft.state.revalidation_done
+    ):
+        draft.set(revalidation_job=None, revalidation_done=False)
     auto_closed = draft.state.auto_closed
     if auto_closed is None:
         return
@@ -273,6 +298,31 @@ def _apply_detection(
     draft.set(urgent=detection.urgent)
 
 
+def _first_miss(draft: _Draft) -> None:
+    """Moves the issue to In review and remembers the status it had.
+
+    An issue already in In review keeps its status and remembers nothing,
+    since the owner or GitHub set it.
+    """
+    if draft.status == IN_REVIEW:
+        return
+    draft.set(pending_from=draft.status or BACKLOG)
+    draft.set_status(IN_REVIEW)
+
+
+def _found_again(draft: _Draft) -> None:
+    """Gives an issue sync moved to In review back the status it had.
+
+    An issue whose status the owner changed since keeps it.
+    """
+    pending_from = draft.state.pending_from
+    if pending_from is None:
+        return
+    if draft.status == IN_REVIEW:
+        draft.set_status(pending_from)
+    draft.set(pending_from=None)
+
+
 def _evaluate(draft: _Draft, completed: CompletedScan) -> None:
     _add_finding_ids(draft, completed)
     if completed.started_at <= draft.record.created_at:
@@ -284,13 +334,12 @@ def _evaluate(draft: _Draft, completed: CompletedScan) -> None:
             misses = draft.state.misses + 1
             draft.set(misses=misses)
             if misses == 1:
-                draft.set_status("pending")
+                _first_miss(draft)
             else:
                 draft.do_close("completed", "absent", CLOSED_ABSENT)
         else:
             draft.set(misses=0)
-            if "pending" in draft.labels:
-                draft.set_status("new")
+            _found_again(draft)
             _apply_detection(draft, detection)
     elif (
         detection is not None
@@ -356,6 +405,7 @@ def plan_sync(
     records: Sequence[Record],
     canonicals: Mapping[int, int],
     revalidations: Mapping[str, RevalidationResult],
+    statuses: StatusMap,
     site_domains: Mapping[str, str] | None = None,
     mention: str = "",
 ) -> SyncPlan:
@@ -364,14 +414,14 @@ def plan_sync(
     Records already merged into another issue take part only in getting a
     missing site label. canonicals maps the number of an issue closed as
     duplicate to the issue it duplicates, revalidations maps revalidation
-    job IDs to their results, and site_domains maps pentest titles to the
-    domains of their sites. mention leads the comment on an issue that
-    becomes urgent.
+    job IDs to their results, statuses gives the names of the issue status
+    ids, and site_domains maps pentest titles to the domains of their sites.
+    mention leads the comment on an issue that becomes urgent.
     """
     site_domains = site_domains or {}
     by_number = {record.number: record for record in records}
     drafts = {
-        record.number: _Draft(record, mention)
+        record.number: _Draft(record, statuses, mention)
         for record in sorted(records, key=lambda record: record.number)
         if record.state.merged_into is None
     }
@@ -437,7 +487,7 @@ def plan_sync(
     # Records merged in an earlier run get no draft above, so they get one
     # here for the site label alone.
     merged = [
-        _Draft(record, mention)
+        _Draft(record, statuses, mention)
         for record in sorted(records, key=lambda record: record.number)
         if record.state.merged_into is not None
     ]

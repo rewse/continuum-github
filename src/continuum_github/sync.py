@@ -41,6 +41,8 @@ from continuum_github.render import retitle
 from continuum_github.state import IssueState
 from continuum_github.state import replace_state
 from continuum_github.statuses import BACKLOG
+from continuum_github.statuses import IN_REVIEW
+from continuum_github.statuses import StatusMap
 
 _CODE_VULN_PREFIX = "cv:"
 # Errors that fail one creation or update without stopping the run.
@@ -90,6 +92,8 @@ class CodeReviewLike(Protocol):
 
 class GitHubLike(Protocol):
     def issues(self) -> list[dict[str, Any]]: ...
+
+    def status_map(self) -> StatusMap: ...
 
     def create_issue(
         self, title: str, body: str, labels: Sequence[str], status: str
@@ -326,6 +330,8 @@ def _apply(
         fields["state"] = "open"
         fields["state_reason"] = "reopened"
         is_open = True
+    if update.status is not None:
+        fields["status"] = update.status
     if fields:
         github.update_issue(update.number, **fields)
     return _Applied(
@@ -383,7 +389,13 @@ def run_sync(
     counted as failed and the run goes on with the next; the error itself is
     not reported, because it can repeat finding details. A failed update is
     planned again by the next run.
+
+    Raises:
+        StatusUnavailable: The repository has no usable issue statuses.
+        StatusNotApplied: GitHub did not set the status of a created or
+            updated issue.
     """
+    statuses = github.status_map()
     records = records_from_issues(github.issues())
     canonicals = _canonicals(github, records)
     revalidations = _revalidations(pentest, records)
@@ -392,6 +404,7 @@ def run_sync(
         records,
         canonicals,
         revalidations,
+        statuses,
         {site.pentest: site.domain for site in targets.sites},
         mention,
     )
@@ -427,7 +440,7 @@ def run_sync(
 
     return SyncCounts(
         created=created,
-        pending=sum("pending" in update.add_labels for update in applied),
+        pending=sum(update.status == IN_REVIEW for update in applied),
         closed=sum(update.close is not None for update in applied),
         reopened=sum(update.reopen for update in applied),
         revalidations=revalidations_started,

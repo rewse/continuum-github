@@ -32,6 +32,8 @@ class IssueState:
     merged_into: int | None = None
     sections: bool = False
     keep_open: bool = False
+    # The status an issue had before sync moved it to In review.
+    pending_from: str | None = None
 
 
 def render_state(state: IssueState) -> str:
@@ -67,6 +69,7 @@ _OPTIONAL_CHECKS = {
     "keep_open": lambda value: isinstance(value, bool),
     "merged_into": _optional_int,
     "misses": _is_int,
+    "pending_from": _optional_str,
     "pentest_id": _optional_str,
     "revalidation_done": lambda value: isinstance(value, bool),
     "revalidation_job": _optional_str,
