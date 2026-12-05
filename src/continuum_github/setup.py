@@ -12,9 +12,6 @@ COLLECTOR_CLIENT_TOKEN = "continuum-collector"
 SCAN_FREQUENCY = "P7D"
 
 _LABELS: dict[str, tuple[str, str]] = {
-    "new": ("1D76DB", "Not triaged yet"),
-    "wip": ("FBCA04", "Being fixed"),
-    "pending": ("C5DEF5", "Not found in the latest completed scan"),
     "severity:critical": ("B60205", "Critical severity"),
     "severity:high": ("D93F0B", "High severity"),
     "severity:medium": ("FEF2C0", "Medium severity"),

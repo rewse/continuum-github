@@ -46,3 +46,34 @@ def test_setup_raises_the_artifact_retention_to_the_report_action_days() -> None
         "gh api -X PUT repos/example-org/security-findings/actions/permissions/"
         "artifact-and-log-retention -F days=400"
     ) in setup
+
+
+STATUSES_URL = (
+    "https://docs.github.com/en/issues/tracking-your-work-with-issues/"
+    "learning-about-issues/about-issue-statuses"
+)
+
+
+def test_readme_describes_issue_statuses_instead_of_state_labels() -> None:
+    readme = (ROOT / "README.md").read_text()
+    assert STATUSES_URL in readme
+    assert "| State |" not in readme
+    assert "Add `wip`" not in readme
+    for status in ("Backlog", "In progress", "In review", "Done", "Not planned"):
+        assert f"| {status}" in readme, status
+    assert "Sync never sets Todo" in readme
+    assert "issue statuses are not available" in readme
+    for label in ("new", "pending", "wip"):
+        assert (
+            f"gh label delete {label} --repo example-org/security-findings --yes"
+            in readme
+        )
+
+
+def test_setup_checks_issue_statuses_before_the_labels() -> None:
+    setup = (ROOT / "docs/setup.md").read_text()
+    check = setup.index("planning-statuses")
+    assert setup.index("## 8. Create the GitHub labels") < check
+    assert check < setup.index("continuum-github setup labels")
+    assert STATUSES_URL in setup
+    assert "creates the state," not in setup

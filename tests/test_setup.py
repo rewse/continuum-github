@@ -124,14 +124,14 @@ def _associated(environment_id: str, collector_id: str) -> dict[str, Any]:
 
 def test_label_definitions_cover_every_repository() -> None:
     labels = label_definitions(TARGETS)
-    assert labels["pending"] == ("C5DEF5", "Not found in the latest completed scan")
+    assert not {"new", "pending", "wip"} & labels.keys()
     assert {n for n in labels if n.startswith("repo:")} == {
         f"repo:{r.name}" for r in TARGETS.repositories
     }
     assert {n for n in labels if n.startswith("site:")} == {
         f"site:{s.domain}" for s in TARGETS.sites
     }
-    assert len(labels) == 11 + len(TARGETS.repositories) + len(TARGETS.sites)
+    assert len(labels) == 8 + len(TARGETS.repositories) + len(TARGETS.sites)
 
 
 def test_site_label_definition() -> None:
@@ -143,9 +143,6 @@ def test_site_label_definition() -> None:
 def test_label_definitions_match_the_label_table() -> None:
     labels = label_definitions(TWO_REPOS)
     assert labels == {
-        "new": ("1D76DB", "Not triaged yet"),
-        "wip": ("FBCA04", "Being fixed"),
-        "pending": ("C5DEF5", "Not found in the latest completed scan"),
         "severity:critical": ("B60205", "Critical severity"),
         "severity:high": ("D93F0B", "High severity"),
         "severity:medium": ("FEF2C0", "Medium severity"),
@@ -457,7 +454,7 @@ def test_cli_setup_labels_prints_the_created_count(monkeypatch, capsys) -> None:
         (
             "t",
             "example-org/security-findings",
-            11 + len(TARGETS.repositories) + len(TARGETS.sites),
+            8 + len(TARGETS.repositories) + len(TARGETS.sites),
         )
     ]
 
