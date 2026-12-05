@@ -37,7 +37,7 @@ jobs:
           enable-cache: false
 
       - name: Setup Aikido Safe Chain
-        uses: rewse/actions/setup-safe-chain@50481d31cf947dfb5e1af81cd829c903a33a549e  # v2.0.1
+        uses: rewse/actions/setup-safe-chain@b06697c94c0963f81fe1d00c0414548c76f93330  # v1.1.13
 
       - name: Run agent
         uses: pullfrog/pullfrog@3207e8e5d5908a538e44a1ccf36ef9e14002e400  # v0.1.152
