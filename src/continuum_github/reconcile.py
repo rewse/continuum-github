@@ -25,14 +25,18 @@ from continuum_github.render import urgent_notice
 from continuum_github.state import IssueState
 from continuum_github.statuses import BACKLOG
 from continuum_github.statuses import DONE
+from continuum_github.statuses import IN_PROGRESS
 from continuum_github.statuses import IN_REVIEW
 from continuum_github.statuses import NOT_PLANNED
+from continuum_github.statuses import TODO
 from continuum_github.statuses import StatusMap
 
 Close = Literal["completed", "not_planned"]
 
 _SEVERITY_PREFIX = "severity:"
 _FAILED_JOBS = ("FAILED", "STOPPED")
+# The statuses a re-detected issue may return to from In review.
+_RESTORABLE = (BACKLOG, TODO, IN_PROGRESS)
 _CLOSE_STATUSES: Mapping[Close, str] = {
     "completed": DONE,
     "not_planned": NOT_PLANNED,
@@ -313,12 +317,14 @@ def _first_miss(draft: _Draft) -> None:
 def _found_again(draft: _Draft) -> None:
     """Gives an issue sync moved to In review back the status it had.
 
-    An issue whose status the owner changed since keeps it.
+    An issue whose status the owner changed since keeps it. A pending_from
+    other than an open status sync moves from, such as one edited in the
+    marker, restores nothing.
     """
     pending_from = draft.state.pending_from
     if pending_from is None:
         return
-    if draft.status == IN_REVIEW:
+    if draft.status == IN_REVIEW and pending_from in _RESTORABLE:
         draft.set_status(pending_from)
     draft.set(pending_from=None)
 

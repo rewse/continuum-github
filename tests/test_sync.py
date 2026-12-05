@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 import httpx
+import pytest
 from botocore.exceptions import ClientError
 from botocore.exceptions import EndpointConnectionError
 from fakes import FakeCodeReview
@@ -35,6 +36,9 @@ from continuum_github.statuses import DONE
 from continuum_github.statuses import DUPLICATE
 from continuum_github.statuses import IN_PROGRESS
 from continuum_github.statuses import IN_REVIEW
+from continuum_github.statuses import StatusMap
+from continuum_github.statuses import StatusNotApplied
+from continuum_github.statuses import StatusUnavailable
 from continuum_github.sync import SyncCounts
 from continuum_github.sync import collect_scans
 from continuum_github.sync import fill_sections
@@ -1021,3 +1025,57 @@ def test_duplicate_id_comes_from_any_issue() -> None:
         (5, {"status": DUPLICATE, "duplicate_issue_id": 1007}),
         (6, {"status": DUPLICATE, "duplicate_issue_id": 1007}),
     ]
+
+
+def test_unavailable_statuses_stop_the_run_before_any_write() -> None:
+    class Unavailable(FakeGitHub):
+        def status_map(self) -> StatusMap:
+            raise StatusUnavailable("issue statuses are not available")
+
+    github = Unavailable(
+        issues=[
+            _issue_item(1, labels=("wip",), status=BACKLOG),
+            _issue_item(
+                2, keys=("gone",), status=IN_REVIEW, misses=1, checked_scan="j1"
+            ),
+        ]
+    )
+    pentest = FakePentest(
+        scans={"weekly-x": _scan(candidates=(_det("k1"),))}, revalidation_job="rv9"
+    )
+    with pytest.raises(StatusUnavailable):
+        run_sync(TARGETS, github, pentest, FakeCodeVuln(), FakeCodeReview())
+    assert (github.created, github.updates, github.comments) == ([], [], [])
+    assert (github.bodies, github.labels, pentest.started) == ({}, {}, [])
+
+
+@pytest.mark.parametrize("failing", [1, 2])
+def test_status_not_applied_on_an_update_stops_the_run(failing: int) -> None:
+    class NotApplied(FakeGitHub):
+        def update_issue(self, number: int, **fields) -> None:
+            if number == failing:
+                raise StatusNotApplied("status not applied")
+            super().update_issue(number, **fields)
+
+    # Issue 1 fails in the migration, issue 2 in the planned close.
+    github = NotApplied(
+        issues=[
+            _issue_item(1, labels=("wip",), status=BACKLOG),
+            _issue_item(
+                2, keys=("gone",), status=IN_REVIEW, misses=1, checked_scan="j1"
+            ),
+        ]
+    )
+    pentest = FakePentest(scans={"weekly-x": _scan()})
+    with pytest.raises(StatusNotApplied):
+        run_sync(TARGETS, github, pentest, FakeCodeVuln(), FakeCodeReview())
+
+
+def test_status_not_applied_on_a_creation_stops_the_run() -> None:
+    class NotApplied(FakeGitHub):
+        def create_issue(self, title, body, labels, status):
+            raise StatusNotApplied("status not applied")
+
+    pentest = FakePentest(scans={"weekly-x": _scan(candidates=(_det("k1"),))})
+    with pytest.raises(StatusNotApplied):
+        run_sync(TARGETS, NotApplied(), pentest, FakeCodeVuln(), FakeCodeReview())

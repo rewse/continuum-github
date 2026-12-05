@@ -217,6 +217,17 @@ def test_detection_keeps_status_the_owner_changed() -> None:
     assert update.state.misses == 0
 
 
+def test_detection_ignores_a_pending_from_that_is_not_an_open_status() -> None:
+    record = _in_review(1, keys=("k1",))
+    record = replace(record, state=replace(record.state, pending_from=DONE))
+    plan = plan_sync(
+        [_scan(found=(_det("k1"),), scan_id="j3")], [record], {}, {}, STATUSES
+    )
+    (update,) = plan.updates
+    assert update.status is None and update.state.pending_from is None
+    assert update.close is None and update.state.misses == 0
+
+
 def test_in_review_set_by_owner_is_left_alone() -> None:
     record = _record(1, keys=("k1",), status=IN_REVIEW)
     (missed,) = plan_sync([_scan()], [record], {}, {}, STATUSES).updates
