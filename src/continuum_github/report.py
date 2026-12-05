@@ -25,7 +25,6 @@ from continuum_github.render import escape_text
 from continuum_github.render import extract_section
 from continuum_github.render import safe_reason
 from continuum_github.render import strip_severity_tag
-from continuum_github.statuses import BACKLOG
 from continuum_github.sync import GitHubLike
 
 HTML_URL_PLACEHOLDER = "{{CONTINUUM_HTML_URL}}"
@@ -262,7 +261,9 @@ def _table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
 
 def _line(item: ReportItem, status: str) -> str:
     # The tags already carry the severity, so the title's own tag is dropped.
-    tags = f"[{status}] [{item.severity.lower()}] [{item.source}]"
+    tags = f"[{item.severity.lower()}] [{item.source}]"
+    if status:
+        tags = f"[{status}] {tags}"
     title = escape_text(" ".join(strip_severity_tag(item.title).split()), inline=True)
     return (
         f"- #{item.number} {tags} {escape_text(item.repository, inline=True)}: {title}"
@@ -523,7 +524,7 @@ def publish_weekly(
             github.update_issue(number, body=body, state="open")
         result = "updated"
     else:
-        number, _ = github.create_issue(title, body, [WEEKLY_LABEL], status=BACKLOG)
+        number, _ = github.create_issue(title, body, [WEEKLY_LABEL])
         result = "created"
     for text in comments:
         github.comment(number, text)

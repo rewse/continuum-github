@@ -476,10 +476,11 @@ def test_open_line_shows_issue_status() -> None:
     assert "- #1 [In progress] [high] [pentest] ansible-playbooks: t1" in body
 
 
-def test_open_line_without_status_has_empty_tag() -> None:
+def test_open_line_without_status_has_no_status_tag() -> None:
     record = _rec(1, "severity:high", status=None)
     body, _ = render_weekly(build_weekly([record], [], NOW), {})
-    assert "- #1 [] [high] [pentest] ansible-playbooks: t1" in body
+    assert "- #1 [high] [pentest] ansible-playbooks: t1" in body
+    assert "[]" not in body
 
 
 def test_open_items_keep_severity_then_number_order() -> None:
@@ -554,7 +555,8 @@ def test_publish_weekly_creates_when_absent_and_posts_comments() -> None:
     assert github.created == [
         ("Continuum weekly report 2026-W46", "see https://h", ["weekly-report"])
     ]
-    assert github.issue_statuses[11] == BACKLOG
+    # The status of the report issue is left to GitHub.
+    assert 11 not in github.issue_statuses
     assert github.comments == [(11, "c1"), (11, "c2")]
     assert github.updates == [(10, {"state": "closed", "state_reason": "completed"})]
 

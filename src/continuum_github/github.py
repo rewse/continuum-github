@@ -190,23 +190,25 @@ class GitHub:
         return status_map([item for item in planning if isinstance(item, dict)])
 
     def create_issue(
-        self, title: str, body: str, labels: Sequence[str], status: str
+        self,
+        title: str,
+        body: str,
+        labels: Sequence[str],
+        status: str | None = None,
     ) -> tuple[int, str]:
-        """Creates an issue with the given status and returns its number and URL.
+        """Creates an issue and returns its number and URL.
+
+        A status is sent and checked only when given; without one, GitHub
+        picks the status of the new issue.
 
         Raises:
-            StatusNotApplied: The created issue does not have the status.
+            StatusNotApplied: A status was given and the created issue does
+                not have it.
         """
-        response = self._request(
-            "POST",
-            f"{self._base}/issues",
-            json={
-                "title": title,
-                "body": body,
-                "labels": list(labels),
-                "status": status,
-            },
-        )
+        fields: dict[str, Any] = {"title": title, "body": body, "labels": list(labels)}
+        if status is not None:
+            fields["status"] = status
+        response = self._request("POST", f"{self._base}/issues", json=fields)
         response.raise_for_status()
         issue = response.json()
         # GitHub silently drops a label the token may not create, and the
@@ -215,7 +217,8 @@ class GitHub:
         for label in labels:
             if label not in applied:
                 raise RuntimeError(f"label not applied: {label}")
-        _check_status(issue, status)
+        if status is not None:
+            _check_status(issue, status)
         return issue["number"], issue["html_url"]
 
     def update_issue(

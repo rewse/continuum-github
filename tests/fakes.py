@@ -92,13 +92,18 @@ class FakeGitHub:
         }
 
     def create_issue(
-        self, title: str, body: str, labels: Sequence[str], status: str
+        self,
+        title: str,
+        body: str,
+        labels: Sequence[str],
+        status: str | None = None,
     ) -> tuple[int, str]:
         numbers = [item["number"] for item in self._issues]
         number = max([*numbers, *self.bodies, 0]) + 1
         self.created.append((title, body, list(labels)))
         self.bodies[number] = body
-        self.issue_statuses[number] = status
+        if status is not None:
+            self.issue_statuses[number] = status
         return number, f"https://github.com/example-org/continuum/issues/{number}"
 
     def update_issue(

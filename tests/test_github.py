@@ -161,6 +161,25 @@ def test_create_issue_raises_when_status_is_ignored() -> None:
         _github(handler).create_issue("t", "b", ["new"], status=BACKLOG)
 
 
+def test_create_issue_without_status_neither_sends_nor_checks_it() -> None:
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            201,
+            json={
+                "number": 7,
+                "html_url": "u",
+                "labels": [{"name": "weekly-report"}],
+                "status": None,
+            },
+        )
+
+    assert _github(handler).create_issue("t", "b", ["weekly-report"]) == (7, "u")
+    assert sent == [{"title": "t", "body": "b", "labels": ["weekly-report"]}]
+
+
 def test_update_issue_sends_status_and_duplicate_issue_id() -> None:
     sent = []
     answers = [_status(DUPLICATE), _status(BACKLOG), None]
