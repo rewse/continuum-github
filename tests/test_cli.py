@@ -218,3 +218,82 @@ def test_sync_without_usable_statuses_fails_with_a_fixed_message(
     assert cli.main(["sync", "--targets", str(TARGETS_PATH)]) == 1
     captured = capsys.readouterr()
     assert (captured.out, captured.err) == ("", f"{message}\n")
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            StatusUnavailable("issue status is not available: Backlog"),
+            "issue statuses are not available",
+        ),
+        (StatusNotApplied("status not applied: Done"), "issue status was not applied"),
+    ],
+)
+def test_report_build_without_usable_statuses_fails_with_a_fixed_message(
+    tmp_path, monkeypatch, capsys, error, message
+) -> None:
+    monkeypatch.setenv("AGENT_SPACE_ID", "as-1")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setenv("REPORT_REPOSITORY", "example-org/security-findings")
+    monkeypatch.delenv("BEDROCK_MODEL_ID", raising=False)
+
+    class Unavailable(FakeGitHub):
+        def status_map(self):
+            raise error
+
+        def issues(self):
+            raise AssertionError("issues must not be read without statuses")
+
+    @contextmanager
+    def fake_clients(settings):
+        yield Unavailable(), FakePentest(scans={}), FakeCodeVuln(), FakeCodeReview()
+
+    monkeypatch.setattr(cli, "_clients", fake_clients)
+    out = tmp_path / "out"
+    assert (
+        cli.main(["report", "build", "--targets", str(TARGETS_PATH), "--out", str(out)])
+        == 1
+    )
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", f"{message}\n")
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            StatusUnavailable("issue status is not available: Backlog"),
+            "issue statuses are not available",
+        ),
+        (
+            StatusNotApplied("status not applied: Backlog"),
+            "issue status was not applied",
+        ),
+    ],
+)
+def test_report_publish_without_usable_statuses_fails_with_a_fixed_message(
+    tmp_path, monkeypatch, capsys, error, message
+) -> None:
+    monkeypatch.setenv("AGENT_SPACE_ID", "as-1")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setenv("REPORT_REPOSITORY", "example-org/security-findings")
+    (tmp_path / "body.md").write_text("body")
+    (tmp_path / "comments.json").write_text("[]")
+    (tmp_path / "title.txt").write_text("Continuum weekly report 2026-W46\n")
+
+    class Unapplied(FakeGitHub):
+        def create_issue(self, title, body, labels, status):
+            raise error
+
+    @contextmanager
+    def fake_github(settings):
+        yield Unapplied()
+
+    monkeypatch.setattr(cli, "_github", fake_github)
+    assert (
+        cli.main(["report", "publish", "--dir", str(tmp_path), "--html-url", ""]) == 1
+    )
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", f"{message}\n")

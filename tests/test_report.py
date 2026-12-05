@@ -39,6 +39,8 @@ from continuum_github.report import unavailable_parts
 from continuum_github.report import weekly_title
 from continuum_github.state import IssueState
 from continuum_github.statuses import BACKLOG
+from continuum_github.statuses import IN_PROGRESS
+from continuum_github.statuses import IN_REVIEW
 
 NOW = datetime(2026, 11, 13, 21, 35, tzinfo=UTC)
 
@@ -55,7 +57,7 @@ def _rec(
     title: str | None = None,
     body: str = "",
     auto_closed: Literal["absent", "withdrawn"] | None = None,
-    status: str = "new",
+    status: str | None = BACKLOG,
 ) -> Record:
     return Record(
         number=n,
@@ -64,9 +66,7 @@ def _rec(
         body=body,
         open=open,
         state_reason=reason,
-        labels=frozenset(
-            {*status.split(), severity_label, "pentest", "repo:ansible-playbooks"}
-        ),
+        labels=frozenset({severity_label, "pentest", "repo:ansible-playbooks"}),
         created_at=created,
         closed_at=closed,
         state=IssueState(
@@ -79,7 +79,7 @@ def _rec(
         ),
         issue_id=1000 + n,
         status_id=None,
-        status_name=None,
+        status_name=status,
     )
 
 
@@ -279,7 +279,7 @@ def test_render_weekly_orders_sections_and_hides_empty_ones() -> None:
     assert "Two XSS." in body and "## Medium" not in body
     assert "## Incomplete scans" not in body
     assert "Visual report: {{CONTINUUM_HTML_URL}}" in body
-    assert "- #1 [new] [high] [pentest] ansible-playbooks: t1" in body
+    assert "- #1 [Backlog] [high] [pentest] ansible-playbooks: t1" in body
 
 
 TWO_SEVERITIES = build_weekly(
@@ -354,7 +354,7 @@ def test_publish_weekly_without_html_removes_the_line() -> None:
 def test_list_lines_drop_the_severity_tag_of_the_title() -> None:
     record = _rec(1, "severity:high", title="[HIGH] Reflected XSS")
     body, _ = render_weekly(build_weekly([record], [], NOW), {})
-    assert "- #1 [new] [high] [pentest] ansible-playbooks: Reflected XSS" in body
+    assert "- #1 [Backlog] [high] [pentest] ansible-playbooks: Reflected XSS" in body
 
 
 def test_overflow_moves_whole_lines_to_comments() -> None:
@@ -470,14 +470,28 @@ def test_owner_not_planned_and_duplicate_closes_are_not_closed_this_week() -> No
     assert data.counts[Severity.MEDIUM] == (0, 0, 2)
 
 
-def test_status_prefers_wip_then_pending_then_new() -> None:
+def test_open_line_shows_issue_status() -> None:
+    record = _rec(1, "severity:high", status=IN_PROGRESS)
+    body, _ = render_weekly(build_weekly([record], [], NOW), {})
+    assert "- #1 [In progress] [high] [pentest] ansible-playbooks: t1" in body
+
+
+def test_open_line_without_status_has_empty_tag() -> None:
+    record = _rec(1, "severity:high", status=None)
+    body, _ = render_weekly(build_weekly([record], [], NOW), {})
+    assert "- #1 [] [high] [pentest] ansible-playbooks: t1" in body
+
+
+def test_open_items_keep_severity_then_number_order() -> None:
     records = [
-        _rec(1, "severity:medium", status="new pending wip"),
-        _rec(2, "severity:medium", status="new pending"),
-        _rec(3, "severity:medium", status="new"),
+        _rec(4, "severity:medium", status=IN_PROGRESS),
+        _rec(3, "severity:high", status=BACKLOG),
+        _rec(2, "severity:medium", status=IN_REVIEW),
+        _rec(1, "severity:medium", status=BACKLOG),
+        _rec(5, "severity:high", status=IN_PROGRESS),
     ]
     data = build_weekly(records, [], NOW)
-    assert [item.status for item in data.open_items] == ["wip", "pending", "new"]
+    assert [item.number for item in data.open_items] == [3, 5, 1, 2, 4]
 
 
 def test_titles_and_summaries_are_escaped() -> None:

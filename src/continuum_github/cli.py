@@ -139,6 +139,8 @@ def _build_report(
 ) -> tuple[WeeklyData, dict[Severity, str], dict[Severity, str]]:
     """Returns the week's data, the model's summaries, and why any are missing."""
     with _clients(settings) as (github, pentest, code_vuln, code_review):
+        # Fails before any reads when the repository has no usable statuses.
+        github.status_map()
         records = records_from_issues(github.issues())
         scans = collect_scans(targets, pentest, code_vuln, code_review)
     data = build_weekly(records, scans, datetime.now(UTC), settings.pentest_max_age)
@@ -325,6 +327,32 @@ def _write_output(name: str, value: int) -> None:
         f.write(f"{name}={value}\n")
 
 
+def _run(args: argparse.Namespace, settings: Settings) -> int:
+    """Runs the sync, sections, or report command and returns its exit code."""
+    if args.command == "report" and args.report_command == "publish":
+        _report_publish(settings, args.dir, args.html_url)
+        return 0
+    targets = load_targets(args.targets)
+    if args.command == "report":
+        _report_build(settings, targets, args.out)
+        return 0
+    if args.command == "sections":
+        # Only the count is printed; finding details never reach the workflow log.
+        print(f"filled={_sections(settings, targets)}")
+        return 0
+    counts = _sync(settings, targets)
+    # Only counts are printed; finding details never reach the workflow log.
+    print(
+        f"created={counts.created} pending={counts.pending} "
+        f"closed={counts.closed} reopened={counts.reopened} "
+        f"revalidations={counts.revalidations} "
+        f"needs_sections={counts.needs_sections} failed={counts.failed} "
+        f"started={counts.started} migrated={counts.migrated}"
+    )
+    _write_output("needs-sections", counts.needs_sections)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="continuum-github")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -363,33 +391,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     settings = load_settings(os.environ)
-    if args.command == "report" and args.report_command == "publish":
-        _report_publish(settings, args.dir, args.html_url)
-        return 0
-    targets = load_targets(args.targets)
-    if args.command == "report":
-        _report_build(settings, targets, args.out)
-        return 0
-    if args.command == "sections":
-        # Only the count is printed; finding details never reach the workflow log.
-        print(f"filled={_sections(settings, targets)}")
-        return 0
-    # The errors get fixed messages, since their own may name a status.
+    # The status errors get fixed messages, since their own may name a status.
     try:
-        counts = _sync(settings, targets)
+        return _run(args, settings)
     except StatusUnavailable:
         print("issue statuses are not available", file=sys.stderr)
         return 1
     except StatusNotApplied:
         print("issue status was not applied", file=sys.stderr)
         return 1
-    # Only counts are printed; finding details never reach the workflow log.
-    print(
-        f"created={counts.created} pending={counts.pending} "
-        f"closed={counts.closed} reopened={counts.reopened} "
-        f"revalidations={counts.revalidations} "
-        f"needs_sections={counts.needs_sections} failed={counts.failed} "
-        f"started={counts.started} migrated={counts.migrated}"
-    )
-    _write_output("needs-sections", counts.needs_sections)
-    return 0

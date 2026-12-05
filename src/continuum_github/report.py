@@ -37,7 +37,6 @@ HTML_PART = "Visual report"
 _HTML_LINE = f"\n\n{HTML_PART}: {HTML_URL_PLACEHOLDER}"
 
 _REPORTED = (Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM)
-_STATUS_ORDER = ("wip", "pending", "new")
 _INCOMPLETE_STATUSES = frozenset({"FAILED", "MISSING", "STOPPED"})
 _WEEK = timedelta(days=7)
 _STALE = timedelta(days=8)
@@ -132,11 +131,6 @@ def _one_of(labels: frozenset[str], choices: frozenset[str]) -> str:
     return next(iter(sorted(labels & choices)), "")
 
 
-def _status(labels: frozenset[str]) -> str:
-    """Returns the status label, preferring wip, then pending, then new."""
-    return next((status for status in _STATUS_ORDER if status in labels), "")
-
-
 def _repository(labels: frozenset[str]) -> str:
     names = sorted(
         label.removeprefix(_REPO_PREFIX)
@@ -149,7 +143,7 @@ def _repository(labels: frozenset[str]) -> str:
 def _item(record: Record) -> ReportItem:
     return ReportItem(
         number=record.number,
-        status=_status(record.labels),
+        status=record.status_name or "",
         severity=_severity(record),
         source=_one_of(record.labels, SOURCE_LABELS),
         repository=_repository(record.labels),
