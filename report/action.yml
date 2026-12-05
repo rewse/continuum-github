@@ -51,7 +51,7 @@ runs:
         node-version: 24
 
     - name: Setup Aikido Safe Chain
-      uses: rewse/actions/setup-safe-chain@b06697c94c0963f81fe1d00c0414548c76f93330  # v1.1.13
+      uses: rewse/actions/setup-safe-chain@50481d31cf947dfb5e1af81cd829c903a33a549e  # v2.0.1
 
     - name: Install dependencies
       shell: bash
