@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3、httpx、pytest、uv
 
-**Spec:** `docs/superpowers/specs/2026-12-05-issue-statuses-design.md`
+**Spec:** `docs/superpowers/archive/specs/2026-12-05-issue-statuses-design.md`
 
 ## Global Constraints
 
