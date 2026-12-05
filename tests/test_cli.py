@@ -220,6 +220,25 @@ def test_sync_without_usable_statuses_fails_with_a_fixed_message(
     assert (captured.out, captured.err) == ("", f"{message}\n")
 
 
+def test_sync_without_usable_statuses_starts_no_code_review(monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_SPACE_ID", "as-1")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setenv("REPORT_REPOSITORY", "example-org/security-findings")
+    code_review = FakeCodeReview()
+
+    class Unavailable(FakeGitHub):
+        def status_map(self):
+            raise StatusUnavailable("issue status is not available: Backlog")
+
+    @contextmanager
+    def fake_clients(settings):
+        yield Unavailable(), FakePentest(scans={}), FakeCodeVuln(), code_review
+
+    monkeypatch.setattr(cli, "_clients", fake_clients)
+    assert cli.main(["sync", "--targets", str(TARGETS_PATH)]) == 1
+    assert code_review.start_calls == []
+
+
 @pytest.mark.parametrize(
     ("error", "message"),
     [
@@ -284,7 +303,7 @@ def test_report_publish_without_usable_statuses_fails_with_a_fixed_message(
     (tmp_path / "title.txt").write_text("Continuum weekly report 2026-W46\n")
 
     class Unapplied(FakeGitHub):
-        def create_issue(self, title, body, labels, status):
+        def create_issue(self, title, body, labels, status=None):
             raise error
 
     @contextmanager

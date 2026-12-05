@@ -322,7 +322,7 @@ def test_http_error_on_one_update_does_not_stop_the_next() -> None:
 
 def test_failed_creation_is_counted_and_the_run_goes_on() -> None:
     class Failing(FakeGitHub):
-        def create_issue(self, title, body, labels, status):
+        def create_issue(self, title, body, labels, status=None):
             if "first" in title:
                 raise ValueError("body exceeds the limit")
             return super().create_issue(title, body, labels, status)
@@ -1000,6 +1000,103 @@ def test_failed_migration_does_not_stop_the_run() -> None:
     assert github.labels == {2: ["site:x.example.com"]}
 
 
+def test_migration_removes_labels_only_after_the_status_is_confirmed() -> None:
+    calls: list[tuple[int, dict[str, Any]]] = []
+
+    class Recording(FakeGitHub):
+        def update_issue(self, number: int, **fields) -> None:
+            calls.append((number, fields))
+            super().update_issue(number, **fields)
+
+    github = Recording(
+        issues=[_issue_item(1, labels=("site:x.example.com", "wip"), status=BACKLOG)]
+    )
+    run_sync(TARGETS, github, FakePentest(scans={}), FakeCodeVuln(), FakeCodeReview())
+    assert calls == [
+        (1, {"status": IN_PROGRESS}),
+        (1, {"labels": ["site:x.example.com"]}),
+    ]
+
+
+def test_ignored_migration_status_keeps_the_state_label() -> None:
+    class NotApplied(FakeGitHub):
+        # Like GitHub without issue statuses, applies the other fields and
+        # ignores the status.
+        def update_issue(self, number: int, **fields) -> None:
+            status = fields.pop("status", None)
+            super().update_issue(number, **fields)
+            if status is not None:
+                raise StatusNotApplied("status not applied")
+
+    github = NotApplied(
+        issues=[_issue_item(1, labels=("pending", "site:x.example.com"))]
+    )
+    with pytest.raises(StatusNotApplied):
+        run_sync(
+            TARGETS, github, FakePentest(scans={}), FakeCodeVuln(), FakeCodeReview()
+        )
+    assert github.labels == {}
+
+
+def test_failed_migration_skips_the_planned_update() -> None:
+    calls = []
+
+    class Failing(FakeGitHub):
+        def update_issue(self, number: int, **fields) -> None:
+            calls.append(number)
+            raise _http_error()
+
+    # The scan misses k1, so the issue would otherwise go to In review.
+    github = Failing(
+        issues=[
+            _issue_item(
+                1,
+                keys=("k1",),
+                labels=("pentest", "site:x.example.com", "wip"),
+                status=BACKLOG,
+            )
+        ]
+    )
+    pentest = FakePentest(scans={"weekly-x": _scan()})
+    counts = run_sync(TARGETS, github, pentest, FakeCodeVuln(), FakeCodeReview())
+    assert calls == [1]
+    assert (counts.migrated, counts.failed, counts.created) == (0, 1, 0)
+    assert (counts.pending, github.created, github.comments) == (0, [], [])
+
+
+def test_open_issues_are_migrated_before_closed_ones() -> None:
+    github = FakeGitHub(
+        issues=[
+            _issue_item(1, open=False, state_reason="completed", status=None),
+            _issue_item(2, labels=("site:x.example.com", "wip"), status=BACKLOG),
+        ]
+    )
+    pentest = FakePentest(scans={}, revalidation_job="rv1")
+    counts = run_sync(TARGETS, github, pentest, FakeCodeVuln(), FakeCodeReview())
+    assert counts.migrated == 2
+    assert github.updates[:2] == [
+        (2, {"status": IN_PROGRESS}),
+        (1, {"status": DONE}),
+    ]
+
+
+def test_run_sync_uses_a_given_status_map() -> None:
+    class Unread(FakeGitHub):
+        def status_map(self) -> StatusMap:
+            raise AssertionError("the given status map must be used")
+
+    github = Unread(issues=[_issue_item(1, labels=("wip",), status=BACKLOG)])
+    counts = run_sync(
+        TARGETS,
+        github,
+        FakePentest(scans={}),
+        FakeCodeVuln(),
+        FakeCodeReview(),
+        statuses=FakeGitHub().statuses,
+    )
+    assert counts.migrated == 1
+
+
 def test_duplicate_id_comes_from_any_issue() -> None:
     canonical = _issue_item(7)
     canonical["user"] = {"login": "octocat"}
@@ -1073,7 +1170,7 @@ def test_status_not_applied_on_an_update_stops_the_run(failing: int) -> None:
 
 def test_status_not_applied_on_a_creation_stops_the_run() -> None:
     class NotApplied(FakeGitHub):
-        def create_issue(self, title, body, labels, status):
+        def create_issue(self, title, body, labels, status=None):
             raise StatusNotApplied("status not applied")
 
     pentest = FakePentest(scans={"weekly-x": _scan(candidates=(_det("k1"),))})

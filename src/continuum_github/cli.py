@@ -93,11 +93,20 @@ def _clients(
 
 def _sync(settings: Settings, targets: Targets) -> SyncCounts:
     with _clients(settings) as (github, pentest, code_vuln, code_review):
+        # Fails before starting code reviews when the repository has no
+        # usable statuses.
+        statuses = github.status_map()
         started, start_failed = start_code_reviews(
             targets, code_review, datetime.now(UTC)
         )
         counts = run_sync(
-            targets, github, pentest, code_vuln, code_review, settings.mention
+            targets,
+            github,
+            pentest,
+            code_vuln,
+            code_review,
+            settings.mention,
+            statuses,
         )
     return dataclasses.replace(
         counts, started=started, failed=counts.failed + start_failed
@@ -139,7 +148,8 @@ def _build_report(
 ) -> tuple[WeeklyData, dict[Severity, str], dict[Severity, str]]:
     """Returns the week's data, the model's summaries, and why any are missing."""
     with _clients(settings) as (github, pentest, code_vuln, code_review):
-        # Fails before any reads when the repository has no usable statuses.
+        # Fails before reading issues or scans when the repository has no
+        # usable statuses.
         github.status_map()
         records = records_from_issues(github.issues())
         scans = collect_scans(targets, pentest, code_vuln, code_review)
