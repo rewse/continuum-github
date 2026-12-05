@@ -25,6 +25,7 @@ from continuum_github.render import escape_text
 from continuum_github.render import extract_section
 from continuum_github.render import safe_reason
 from continuum_github.render import strip_severity_tag
+from continuum_github.statuses import BACKLOG
 from continuum_github.sync import GitHubLike
 
 HTML_URL_PLACEHOLDER = "{{CONTINUUM_HTML_URL}}"
@@ -528,7 +529,7 @@ def publish_weekly(
             github.update_issue(number, body=body, state="open")
         result = "updated"
     else:
-        number, _ = github.create_issue(title, body, [WEEKLY_LABEL])
+        number, _ = github.create_issue(title, body, [WEEKLY_LABEL], status=BACKLOG)
         result = "created"
     for text in comments:
         github.comment(number, text)

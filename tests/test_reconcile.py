@@ -74,6 +74,9 @@ def _record(
         created_at=DAY1,
         closed_at=closed_at,
         state=replace(base, **state),
+        issue_id=1000 + number,
+        status_id=None,
+        status_name=None,
     )
 
 

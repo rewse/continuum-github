@@ -30,6 +30,8 @@ from continuum_github.render import issue_body
 from continuum_github.state import IssueState
 from continuum_github.state import parse_state
 from continuum_github.state import render_state
+from continuum_github.statuses import BACKLOG
+from continuum_github.statuses import DONE
 from continuum_github.sync import SyncCounts
 from continuum_github.sync import collect_scans
 from continuum_github.sync import fill_sections
@@ -96,6 +98,7 @@ def _issue_item(
         pentest_id="pt-1",
     )
     return {
+        "id": 1000 + number,
         "number": number,
         "html_url": f"https://github.com/example-org/continuum/issues/{number}",
         "title": "t",
@@ -139,6 +142,10 @@ def test_run_sync_creates_and_closes() -> None:
     ]
     assert github.updates == [(1, {"state": "closed", "state_reason": "completed"})]
     assert github.comments == [(1, CLOSED_ABSENT)]
+    # The new issue starts in Backlog; the fake, like GitHub, marks the closed
+    # one Done.
+    assert github.issue_statuses == {1: DONE, 2: BACKLOG}
+    assert github.issues()[0]["status"]["name"] == DONE
 
 
 def test_run_sync_starts_revalidation_and_saves_the_job() -> None:
@@ -294,10 +301,10 @@ def test_http_error_on_one_update_does_not_stop_the_next() -> None:
 
 def test_failed_creation_is_counted_and_the_run_goes_on() -> None:
     class Failing(FakeGitHub):
-        def create_issue(self, title, body, labels):
+        def create_issue(self, title, body, labels, status):
             if "first" in title:
                 raise ValueError("body exceeds the limit")
-            return super().create_issue(title, body, labels)
+            return super().create_issue(title, body, labels, status)
 
     github = Failing()
     pentest = FakePentest(

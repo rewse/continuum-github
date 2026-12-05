@@ -10,6 +10,11 @@ from typing import Any, Literal
 
 import httpx
 
+from continuum_github.statuses import StatusMap
+from continuum_github.statuses import StatusNotApplied
+from continuum_github.statuses import StatusUnavailable
+from continuum_github.statuses import status_map
+
 _HEADERS = {
     "Accept": "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
@@ -125,6 +130,16 @@ def _backoff_delay(attempt: int, rand: Callable[[], float]) -> float:
     return rand() * min(_BACKOFF_CAP, _BACKOFF_BASE * 2**attempt)
 
 
+def _check_status(issue: Mapping[str, Any], status: str) -> None:
+    """Raises StatusNotApplied unless issue has the given status.
+
+    GitHub ignores the status parameter where issue statuses are not
+    enabled, and the run must not go on with the state recorded nowhere.
+    """
+    if (issue.get("status") or {}).get("name") != status:
+        raise StatusNotApplied(f"status not applied: {status}")
+
+
 class GitHub:
     """Client scoped to one repository. Errors surface as httpx.HTTPStatusError."""
 
@@ -157,14 +172,40 @@ class GitHub:
             if "pull_request" not in item
         ]
 
+    def status_map(self) -> StatusMap:
+        """Returns the issue status ids of the repository by name.
+
+        Raises:
+            StatusUnavailable: The statuses cannot be read, or Backlog,
+                In progress, or In review is missing.
+        """
+        response = self._request("GET", f"{self._base}/planning-statuses")
+        try:
+            response.raise_for_status()
+            planning = response.json()
+        except (httpx.HTTPStatusError, ValueError) as error:
+            raise StatusUnavailable("issue statuses are not available") from error
+        if not isinstance(planning, list):
+            raise StatusUnavailable("issue statuses are not available")
+        return status_map([item for item in planning if isinstance(item, dict)])
+
     def create_issue(
-        self, title: str, body: str, labels: Sequence[str]
+        self, title: str, body: str, labels: Sequence[str], status: str
     ) -> tuple[int, str]:
-        """Creates an issue and returns its number and URL."""
+        """Creates an issue with the given status and returns its number and URL.
+
+        Raises:
+            StatusNotApplied: The created issue does not have the status.
+        """
         response = self._request(
             "POST",
             f"{self._base}/issues",
-            json={"title": title, "body": body, "labels": list(labels)},
+            json={
+                "title": title,
+                "body": body,
+                "labels": list(labels),
+                "status": status,
+            },
         )
         response.raise_for_status()
         issue = response.json()
@@ -174,6 +215,7 @@ class GitHub:
         for label in labels:
             if label not in applied:
                 raise RuntimeError(f"label not applied: {label}")
+        _check_status(issue, status)
         return issue["number"], issue["html_url"]
 
     def update_issue(
@@ -185,8 +227,17 @@ class GitHub:
         state: Literal["open", "closed"] | None = None,
         state_reason: Literal["completed", "not_planned", "reopened"] | None = None,
         title: str | None = None,
+        status: str | None = None,
+        duplicate_issue_id: int | None = None,
     ) -> None:
-        """Updates the given fields of an issue; None fields are left as is."""
+        """Updates the given fields of an issue; None fields are left as is.
+
+        duplicate_issue_id is the id, not the number, of the issue that the
+        Duplicate status points to.
+
+        Raises:
+            StatusNotApplied: A status was given and the issue does not have it.
+        """
         fields: dict[str, Any] = {}
         if title is not None:
             fields["title"] = title
@@ -198,10 +249,16 @@ class GitHub:
             fields["state"] = state
         if state_reason is not None:
             fields["state_reason"] = state_reason
+        if status is not None:
+            fields["status"] = status
+        if duplicate_issue_id is not None:
+            fields["duplicate_issue_id"] = duplicate_issue_id
         response = self._request(
             "PATCH", f"{self._base}/issues/{number}", json=fields, retry_errors=True
         )
         response.raise_for_status()
+        if status is not None:
+            _check_status(response.json(), status)
 
     def comment(self, number: int, body: str) -> None:
         response = self._request(

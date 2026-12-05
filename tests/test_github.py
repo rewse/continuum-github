@@ -8,6 +8,11 @@ import pytest
 
 from continuum_github.github import GitHub
 from continuum_github.github import _backoff_delay
+from continuum_github.statuses import BACKLOG
+from continuum_github.statuses import DUPLICATE
+from continuum_github.statuses import IN_REVIEW
+from continuum_github.statuses import StatusNotApplied
+from continuum_github.statuses import StatusUnavailable
 
 
 def _client(handler) -> httpx.Client:
@@ -19,6 +24,10 @@ def _client(handler) -> httpx.Client:
 
 def _github(handler) -> GitHub:
     return GitHub(_client(handler), "example-org/continuum", min_write_interval=0)
+
+
+def _status(name: str) -> dict:
+    return {"id": 3, "name": name, "category": "backlog"}
 
 
 def _graphql(nodes) -> dict:
@@ -48,10 +57,16 @@ def test_create_issue_returns_number_and_url() -> None:
         assert request.method == "POST"
         assert request.url.path == "/repos/example-org/continuum/issues"
         return httpx.Response(
-            201, json={"number": 7, "html_url": "u", "labels": [{"name": "new"}]}
+            201,
+            json={
+                "number": 7,
+                "html_url": "u",
+                "labels": [{"name": "new"}],
+                "status": _status(BACKLOG),
+            },
         )
 
-    assert _github(handler).create_issue("t", "b", ["new"]) == (7, "u")
+    assert _github(handler).create_issue("t", "b", ["new"], BACKLOG) == (7, "u")
 
 
 def test_create_issue_returns_number_and_checks_labels() -> None:
@@ -60,13 +75,122 @@ def test_create_issue_returns_number_and_checks_labels() -> None:
             "title": "t",
             "body": "b",
             "labels": ["new", "pentest"],
+            "status": BACKLOG,
         }
         return httpx.Response(
-            201, json={"number": 7, "html_url": "u", "labels": [{"name": "new"}]}
+            201,
+            json={
+                "number": 7,
+                "html_url": "u",
+                "labels": [{"name": "new"}],
+                "status": _status(BACKLOG),
+            },
         )
 
     with pytest.raises(RuntimeError, match="label not applied: pentest"):
-        _github(handler).create_issue("t", "b", ["new", "pentest"])
+        _github(handler).create_issue("t", "b", ["new", "pentest"], BACKLOG)
+
+
+def test_status_map_reads_planning_statuses() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        assert request.url.path == "/repos/example-org/continuum/planning-statuses"
+        return httpx.Response(
+            200,
+            json=[
+                {"id": 2, "name": "Backlog", "category": "backlog"},
+                {"id": 4, "name": "In progress", "category": "started"},
+                {"id": 5, "name": "In review", "category": "started"},
+            ],
+        )
+
+    assert _github(handler).status_map().ids[IN_REVIEW] == 5
+
+
+def test_status_map_raises_when_planning_statuses_is_missing() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    with pytest.raises(StatusUnavailable):
+        _github(handler).status_map()
+
+
+def test_status_map_raises_when_planning_statuses_is_not_a_list() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"message": "unexpected"})
+
+    with pytest.raises(StatusUnavailable):
+        _github(handler).status_map()
+
+
+def test_create_issue_sends_status_and_checks_it() -> None:
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            201,
+            json={
+                "number": 7,
+                "html_url": "u",
+                "labels": [{"name": "new"}],
+                "status": _status(BACKLOG),
+            },
+        )
+
+    assert _github(handler).create_issue("t", "b", ["new"], status=BACKLOG) == (
+        7,
+        "u",
+    )
+    assert sent[0]["status"] == "Backlog"
+
+
+def test_create_issue_raises_when_status_is_ignored() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            201,
+            json={
+                "number": 7,
+                "html_url": "u",
+                "labels": [{"name": "new"}],
+                "status": None,
+            },
+        )
+
+    with pytest.raises(StatusNotApplied, match="status not applied: Backlog"):
+        _github(handler).create_issue("t", "b", ["new"], status=BACKLOG)
+
+
+def test_update_issue_sends_status_and_duplicate_issue_id() -> None:
+    sent = []
+    answers = [_status(DUPLICATE), _status(BACKLOG), None]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"number": 7, "status": answers.pop(0)})
+
+    gh = _github(handler)
+    gh.update_issue(
+        7,
+        state="closed",
+        state_reason="not_planned",
+        status=DUPLICATE,
+        duplicate_issue_id=42,
+    )
+    with pytest.raises(StatusNotApplied, match="status not applied: Duplicate"):
+        gh.update_issue(7, status=DUPLICATE, duplicate_issue_id=42)
+    # Without a status, the status in the response is not checked.
+    gh.update_issue(7, body="b")
+    assert sent == [
+        {
+            "state": "closed",
+            "state_reason": "not_planned",
+            "status": "Duplicate",
+            "duplicate_issue_id": 42,
+        },
+        {"status": "Duplicate", "duplicate_issue_id": 42},
+        {"body": "b"},
+    ]
 
 
 def test_update_issue_sends_only_given_fields() -> None:
@@ -312,11 +436,17 @@ def test_secondary_limit_with_retry_after_is_retried() -> None:
         if len(calls) == 1:
             return httpx.Response(403, headers={"Retry-After": "30"}, json={})
         return httpx.Response(
-            201, json={"number": 5, "html_url": "https://github.com/x", "labels": []}
+            201,
+            json={
+                "number": 5,
+                "html_url": "https://github.com/x",
+                "labels": [],
+                "status": _status(BACKLOG),
+            },
         )
 
     gh = _paced_github(handler, fake)
-    assert gh.create_issue("t", "b", []) == (5, "https://github.com/x")
+    assert gh.create_issue("t", "b", [], BACKLOG) == (5, "https://github.com/x")
     assert fake.sleeps == [30.0]
     assert len(calls) == 2
 
@@ -565,7 +695,7 @@ def test_creation_posts_do_not_retry_server_errors() -> None:
         rand=lambda: 0.5,
     )
     for call in (
-        lambda: gh.create_issue("t", "b", ["new"]),
+        lambda: gh.create_issue("t", "b", ["new"], BACKLOG),
         lambda: gh.comment(1, "b"),
         lambda: gh.ensure_labels({"new": ("1D76DB", "New finding")}),
     ):

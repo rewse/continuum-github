@@ -40,6 +40,7 @@ from continuum_github.render import replace_severity
 from continuum_github.render import retitle
 from continuum_github.state import IssueState
 from continuum_github.state import replace_state
+from continuum_github.statuses import BACKLOG
 
 _CODE_VULN_PREFIX = "cv:"
 # Errors that fail one creation or update without stopping the run.
@@ -91,7 +92,7 @@ class GitHubLike(Protocol):
     def issues(self) -> list[dict[str, Any]]: ...
 
     def create_issue(
-        self, title: str, body: str, labels: Sequence[str]
+        self, title: str, body: str, labels: Sequence[str], status: str
     ) -> tuple[int, str]: ...
 
     def update_issue(
@@ -103,6 +104,8 @@ class GitHubLike(Protocol):
         state: Literal["open", "closed"] | None = None,
         state_reason: Literal["completed", "not_planned", "reopened"] | None = None,
         title: str | None = None,
+        status: str | None = None,
+        duplicate_issue_id: int | None = None,
     ) -> None: ...
 
     def comment(self, number: int, body: str) -> None: ...
@@ -359,6 +362,7 @@ def _create(
         issue_title(detection),
         fit_body(issue_body(detection, initial_state(detection), None, mention)),
         issue_labels(detection),
+        status=BACKLOG,
     )
 
 

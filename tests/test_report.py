@@ -38,6 +38,7 @@ from continuum_github.report import strip_external_fonts
 from continuum_github.report import unavailable_parts
 from continuum_github.report import weekly_title
 from continuum_github.state import IssueState
+from continuum_github.statuses import BACKLOG
 
 NOW = datetime(2026, 11, 13, 21, 35, tzinfo=UTC)
 
@@ -76,6 +77,9 @@ def _rec(
             merged_into=merged_into,
             auto_closed=auto_closed,
         ),
+        issue_id=1000 + n,
+        status_id=None,
+        status_name=None,
     )
 
 
@@ -536,6 +540,7 @@ def test_publish_weekly_creates_when_absent_and_posts_comments() -> None:
     assert github.created == [
         ("Continuum weekly report 2026-W46", "see https://h", ["weekly-report"])
     ]
+    assert github.issue_statuses[11] == BACKLOG
     assert github.comments == [(11, "c1"), (11, "c2")]
     assert github.updates == [(10, {"state": "closed", "state_reason": "completed"})]
 
