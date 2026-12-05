@@ -13,9 +13,36 @@ from continuum_github.config import code_review_title
 from continuum_github.models import Detection
 from continuum_github.models import RevalidationResult
 from continuum_github.models import TargetScan
+from continuum_github.statuses import BACKLOG
+from continuum_github.statuses import DONE
+from continuum_github.statuses import DUPLICATE
+from continuum_github.statuses import IN_PROGRESS
+from continuum_github.statuses import IN_REVIEW
+from continuum_github.statuses import NOT_PLANNED
+from continuum_github.statuses import TODO
+from continuum_github.statuses import StatusMap
+from continuum_github.statuses import status_map
 
 # A targets file for tests that run the command line.
 TARGETS_PATH = Path(__file__).parent / "targets.toml"
+
+# The planning-statuses answer of a repository with issue statuses.
+PLANNING = (
+    {"id": 101, "name": BACKLOG, "category": "backlog"},
+    {"id": 102, "name": TODO, "category": "planned"},
+    {"id": 103, "name": IN_PROGRESS, "category": "started"},
+    {"id": 104, "name": IN_REVIEW, "category": "started"},
+    {"id": 105, "name": DONE, "category": "completed"},
+    {"id": 106, "name": NOT_PLANNED, "category": "not_planned"},
+    {"id": 107, "name": DUPLICATE, "category": "duplicate"},
+)
+_CATEGORIES = {item["name"]: item["category"] for item in PLANNING}
+# The status GitHub gives an issue closed for each reason.
+_CLOSED_STATUSES = {
+    "completed": DONE,
+    "duplicate": DUPLICATE,
+    "not_planned": NOT_PLANNED,
+}
 
 
 def _missing(source: Any, target: str) -> TargetScan:
@@ -42,21 +69,41 @@ class FakeGitHub:
         self.canonical_calls: list[int] = []
         self.comments: list[tuple[int, str]] = []
         self.created: list[tuple[str, str, list[str]]] = []
+        # Status names set on each issue, by number, as the fake applied them.
+        self.issue_statuses: dict[int, str] = {}
         self.labels: dict[int, list[str]] = {}
         self.label_sets: list[Mapping[str, tuple[str, str]]] = []
+        self.statuses: StatusMap = status_map(PLANNING)
         self.titles: dict[int, str] = {}
-        self.updates: list[tuple[int, dict[str, str]]] = []
+        self.updates: list[tuple[int, dict[str, Any]]] = []
 
     def issues(self) -> list[dict[str, Any]]:
         return self._issues
 
+    def status_map(self) -> StatusMap:
+        return self.statuses
+
+    def status_object(self, name: str) -> dict[str, Any]:
+        """Returns the status object GitHub puts in an issue for name."""
+        return {
+            "id": self.statuses.ids[name],
+            "name": name,
+            "category": _CATEGORIES[name],
+        }
+
     def create_issue(
-        self, title: str, body: str, labels: Sequence[str]
+        self,
+        title: str,
+        body: str,
+        labels: Sequence[str],
+        status: str | None = None,
     ) -> tuple[int, str]:
         numbers = [item["number"] for item in self._issues]
         number = max([*numbers, *self.bodies, 0]) + 1
         self.created.append((title, body, list(labels)))
         self.bodies[number] = body
+        if status is not None:
+            self.issue_statuses[number] = status
         return number, f"https://github.com/example-org/continuum/issues/{number}"
 
     def update_issue(
@@ -68,6 +115,8 @@ class FakeGitHub:
         state: str | None = None,
         state_reason: str | None = None,
         title: str | None = None,
+        status: str | None = None,
+        duplicate_issue_id: int | None = None,
     ) -> None:
         if title is not None:
             self.titles[number] = title
@@ -75,13 +124,28 @@ class FakeGitHub:
             self.bodies[number] = body
         if labels is not None:
             self.labels[number] = list(labels)
-        fields = {}
+        fields: dict[str, Any] = {}
         if state is not None:
             fields["state"] = state
         if state_reason is not None:
             fields["state_reason"] = state_reason
+        if status is not None:
+            fields["status"] = status
+        if duplicate_issue_id is not None:
+            fields["duplicate_issue_id"] = duplicate_issue_id
         if fields:
             self.updates.append((number, fields))
+        # Like GitHub, closing or reopening without a status sets the status
+        # that matches the new state.
+        if status is None and state == "closed":
+            status = _CLOSED_STATUSES[state_reason or "completed"]
+        elif status is None and state == "open":
+            status = BACKLOG
+        if status is not None:
+            self.issue_statuses[number] = status
+            for item in self._issues:
+                if item["number"] == number:
+                    item["status"] = self.status_object(status)
 
     def comment(self, number: int, body: str) -> None:
         self.comments.append((number, body))

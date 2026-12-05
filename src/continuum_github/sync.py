@@ -20,6 +20,8 @@ from continuum_github.config import Site
 from continuum_github.config import Targets
 from continuum_github.config import code_review_title
 from continuum_github.config import environment_name
+from continuum_github.migrate import Migration
+from continuum_github.migrate import plan_migration
 from continuum_github.models import Detection
 from continuum_github.models import RevalidationResult
 from continuum_github.models import Severity
@@ -40,6 +42,9 @@ from continuum_github.render import replace_severity
 from continuum_github.render import retitle
 from continuum_github.state import IssueState
 from continuum_github.state import replace_state
+from continuum_github.statuses import BACKLOG
+from continuum_github.statuses import IN_REVIEW
+from continuum_github.statuses import StatusMap
 
 _CODE_VULN_PREFIX = "cv:"
 # Errors that fail one creation or update without stopping the run.
@@ -90,8 +95,14 @@ class CodeReviewLike(Protocol):
 class GitHubLike(Protocol):
     def issues(self) -> list[dict[str, Any]]: ...
 
+    def status_map(self) -> StatusMap: ...
+
     def create_issue(
-        self, title: str, body: str, labels: Sequence[str]
+        self,
+        title: str,
+        body: str,
+        labels: Sequence[str],
+        status: str | None = None,
     ) -> tuple[int, str]: ...
 
     def update_issue(
@@ -103,6 +114,8 @@ class GitHubLike(Protocol):
         state: Literal["open", "closed"] | None = None,
         state_reason: Literal["completed", "not_planned", "reopened"] | None = None,
         title: str | None = None,
+        status: str | None = None,
+        duplicate_issue_id: int | None = None,
     ) -> None: ...
 
     def comment(self, number: int, body: str) -> None: ...
@@ -122,6 +135,7 @@ class SyncCounts:
     needs_sections: int
     failed: int = 0
     started: int = 0
+    migrated: int = 0
 
 
 def _site(targets: Targets, pentest: str) -> Site | None:
@@ -256,6 +270,68 @@ def _revalidations(
     return results
 
 
+def _duplicate_ids(
+    records: Sequence[Record],
+    canonicals: Mapping[int, int],
+    issue_ids: Mapping[int, int],
+) -> dict[int, int]:
+    """Maps each duplicate to the id of its canonical issue.
+
+    The canonical is the one looked up in this run or, for a duplicate merged
+    earlier, the one recorded in its state. It may be any issue in the
+    repository, not only one this workflow filed.
+    """
+    duplicate_ids = {}
+    for record in records:
+        canonical = canonicals.get(record.number, record.state.merged_into)
+        if canonical is None:
+            continue
+        issue_id = issue_ids.get(canonical)
+        if issue_id is not None:
+            duplicate_ids[record.number] = issue_id
+    return duplicate_ids
+
+
+def _migrate(
+    github: GitHubLike, record: Record, migration: Migration, statuses: StatusMap
+) -> Record:
+    """Writes one migration and returns the record as it is afterwards.
+
+    A migration that sets a status writes it first, with any body change,
+    and removes the state labels in a second write only after GitHub has
+    confirmed the status; an ignored status then leaves the labels, which
+    still hold the state, in place.
+    """
+    fields: dict[str, Any] = {}
+    body = record.body
+    if migration.state != record.state:
+        body = fit_body(replace_state(record.body, migration.state))
+        fields["body"] = body
+    status_id, status_name = record.status_id, record.status_name
+    if migration.status is not None:
+        fields["status"] = migration.status
+        status_id = statuses.ids.get(migration.status)
+        status_name = migration.status
+    if migration.duplicate_issue_id is not None:
+        fields["duplicate_issue_id"] = migration.duplicate_issue_id
+    labels = record.labels - migration.remove_labels
+    if migration.remove_labels:
+        if migration.status is None:
+            fields["labels"] = sorted(labels)
+        else:
+            github.update_issue(record.number, **fields)
+            fields = {"labels": sorted(labels)}
+    github.update_issue(record.number, **fields)
+    return dataclasses.replace(
+        record,
+        body=body,
+        labels=labels,
+        state=migration.state,
+        status_id=status_id,
+        status_name=status_name,
+    )
+
+
 @dataclass(frozen=True)
 class _Applied:
     open_without_sections: bool
@@ -323,6 +399,8 @@ def _apply(
         fields["state"] = "open"
         fields["state_reason"] = "reopened"
         is_open = True
+    if update.status is not None:
+        fields["status"] = update.status
     if fields:
         github.update_issue(update.number, **fields)
     return _Applied(
@@ -359,6 +437,7 @@ def _create(
         issue_title(detection),
         fit_body(issue_body(detection, initial_state(detection), None, mention)),
         issue_labels(detection),
+        status=BACKLOG,
     )
 
 
@@ -369,30 +448,76 @@ def run_sync(
     code_vuln: CodeVulnLike,
     code_review: CodeReviewLike,
     mention: str = "",
+    statuses: StatusMap | None = None,
 ) -> SyncCounts:
     """Brings the finding issues in line with the latest scans.
 
     mention leads the body of an urgent issue and the comment on an issue
-    that becomes urgent; an empty mention leaves both out.
+    that becomes urgent; an empty mention leaves both out. statuses is the
+    repository's status map when the caller has already read it; without
+    one, the run reads it before anything else.
 
     A creation or update that fails with an AWS, GitHub, or body error is
     counted as failed and the run goes on with the next; the error itself is
     not reported, because it can repeat finding details. A failed update is
     planned again by the next run.
+
+    Issues still on the state labels are migrated to issue statuses before
+    planning, open issues first. A failed migration is counted as failed and
+    retried by the next run; the issue's planned update is not applied in
+    this run, so nothing is written on the issue as it was before the
+    migration.
+
+    Raises:
+        StatusUnavailable: The repository has no usable issue statuses.
+        StatusNotApplied: GitHub did not set the status of a created or
+            updated issue.
     """
-    records = records_from_issues(github.issues())
+    if statuses is None:
+        statuses = github.status_map()
+    issues = github.issues()
+    records = records_from_issues(issues)
     canonicals = _canonicals(github, records)
+
+    # Migrations are written before planning, and planning reads the migrated
+    # records, so it does not write the old labels or statuses back.
+    issue_ids = {item["number"]: item["id"] for item in issues}
+    migrations = {
+        migration.number: migration
+        for migration in plan_migration(
+            records, statuses, _duplicate_ids(records, canonicals, issue_ids)
+        )
+    }
+    migrated = failed = 0
+    unmigrated: set[int] = set()
+    # Open issues carry the state that a migration moves, so they go first
+    # when writes are paced and a run stops partway.
+    order = sorted(range(len(records)), key=lambda index: not records[index].open)
+    for index in order:
+        record = records[index]
+        migration = migrations.get(record.number)
+        if migration is None:
+            continue
+        try:
+            records[index] = _migrate(github, record, migration, statuses)
+        except _ISOLATED:
+            failed += 1
+            unmigrated.add(record.number)
+        else:
+            migrated += 1
+
     revalidations = _revalidations(pentest, records)
     plan = plan_sync(
         collect_scans(targets, pentest, code_vuln, code_review),
         records,
         canonicals,
         revalidations,
+        statuses,
         {site.pentest: site.domain for site in targets.sites},
         mention,
     )
 
-    created = failed = 0
+    created = 0
     for candidate in plan.creations:
         try:
             _create(
@@ -408,7 +533,9 @@ def run_sync(
     revalidations_started = 0
     needs_sections = created
     for record in records:
-        update = updated.get(record.number)
+        # An issue whose migration failed stays in records, so it is not
+        # created again, but its update waits for the migration.
+        update = None if record.number in unmigrated else updated.get(record.number)
         if update is not None:
             try:
                 result = _apply(github, pentest, record, update, mention)
@@ -423,12 +550,13 @@ def run_sync(
 
     return SyncCounts(
         created=created,
-        pending=sum("pending" in update.add_labels for update in applied),
+        pending=sum(update.status == IN_REVIEW for update in applied),
         closed=sum(update.close is not None for update in applied),
         reopened=sum(update.reopen for update in applied),
         revalidations=revalidations_started,
         needs_sections=needs_sections,
         failed=failed,
+        migrated=migrated,
     )
 
 

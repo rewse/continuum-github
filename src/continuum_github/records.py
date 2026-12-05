@@ -23,6 +23,9 @@ class Record:
     created_at: datetime
     closed_at: datetime | None
     state: IssueState
+    issue_id: int
+    status_id: int | None
+    status_name: str | None
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -49,6 +52,9 @@ def records_from_issues(items: Iterable[Mapping[str, Any]]) -> list[Record]:
             continue
         created_at = _parse_time(item["created_at"])
         assert created_at is not None
+        status = item.get("status") or {}
+        status_id = status.get("id")
+        status_name = status.get("name")
         records.append(
             Record(
                 number=item["number"],
@@ -61,6 +67,9 @@ def records_from_issues(items: Iterable[Mapping[str, Any]]) -> list[Record]:
                 created_at=created_at,
                 closed_at=_parse_time(item.get("closed_at")),
                 state=state,
+                issue_id=item["id"],
+                status_id=status_id if isinstance(status_id, int) else None,
+                status_name=status_name if isinstance(status_name, str) else None,
             )
         )
     return records

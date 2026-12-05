@@ -4,6 +4,7 @@ import argparse
 import dataclasses
 import json
 import os
+import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC
@@ -40,6 +41,8 @@ from continuum_github.setup import ensure_code_reviews
 from continuum_github.setup import ensure_collector
 from continuum_github.setup import ensure_environments
 from continuum_github.setup import label_definitions
+from continuum_github.statuses import StatusNotApplied
+from continuum_github.statuses import StatusUnavailable
 from continuum_github.sync import SyncCounts
 from continuum_github.sync import collect_scans
 from continuum_github.sync import fill_sections
@@ -90,11 +93,20 @@ def _clients(
 
 def _sync(settings: Settings, targets: Targets) -> SyncCounts:
     with _clients(settings) as (github, pentest, code_vuln, code_review):
+        # Fails before starting code reviews when the repository has no
+        # usable statuses.
+        statuses = github.status_map()
         started, start_failed = start_code_reviews(
             targets, code_review, datetime.now(UTC)
         )
         counts = run_sync(
-            targets, github, pentest, code_vuln, code_review, settings.mention
+            targets,
+            github,
+            pentest,
+            code_vuln,
+            code_review,
+            settings.mention,
+            statuses,
         )
     return dataclasses.replace(
         counts, started=started, failed=counts.failed + start_failed
@@ -136,6 +148,9 @@ def _build_report(
 ) -> tuple[WeeklyData, dict[Severity, str], dict[Severity, str]]:
     """Returns the week's data, the model's summaries, and why any are missing."""
     with _clients(settings) as (github, pentest, code_vuln, code_review):
+        # Fails before reading issues or scans when the repository has no
+        # usable statuses.
+        github.status_map()
         records = records_from_issues(github.issues())
         scans = collect_scans(targets, pentest, code_vuln, code_review)
     data = build_weekly(records, scans, datetime.now(UTC), settings.pentest_max_age)
@@ -322,6 +337,32 @@ def _write_output(name: str, value: int) -> None:
         f.write(f"{name}={value}\n")
 
 
+def _run(args: argparse.Namespace, settings: Settings) -> int:
+    """Runs the sync, sections, or report command and returns its exit code."""
+    if args.command == "report" and args.report_command == "publish":
+        _report_publish(settings, args.dir, args.html_url)
+        return 0
+    targets = load_targets(args.targets)
+    if args.command == "report":
+        _report_build(settings, targets, args.out)
+        return 0
+    if args.command == "sections":
+        # Only the count is printed; finding details never reach the workflow log.
+        print(f"filled={_sections(settings, targets)}")
+        return 0
+    counts = _sync(settings, targets)
+    # Only counts are printed; finding details never reach the workflow log.
+    print(
+        f"created={counts.created} pending={counts.pending} "
+        f"closed={counts.closed} reopened={counts.reopened} "
+        f"revalidations={counts.revalidations} "
+        f"needs_sections={counts.needs_sections} failed={counts.failed} "
+        f"started={counts.started} migrated={counts.migrated}"
+    )
+    _write_output("needs-sections", counts.needs_sections)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="continuum-github")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -360,25 +401,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     settings = load_settings(os.environ)
-    if args.command == "report" and args.report_command == "publish":
-        _report_publish(settings, args.dir, args.html_url)
-        return 0
-    targets = load_targets(args.targets)
-    if args.command == "report":
-        _report_build(settings, targets, args.out)
-        return 0
-    if args.command == "sections":
-        # Only the count is printed; finding details never reach the workflow log.
-        print(f"filled={_sections(settings, targets)}")
-        return 0
-    counts = _sync(settings, targets)
-    # Only counts are printed; finding details never reach the workflow log.
-    print(
-        f"created={counts.created} pending={counts.pending} "
-        f"closed={counts.closed} reopened={counts.reopened} "
-        f"revalidations={counts.revalidations} "
-        f"needs_sections={counts.needs_sections} failed={counts.failed} "
-        f"started={counts.started}"
-    )
-    _write_output("needs-sections", counts.needs_sections)
-    return 0
+    # The status errors get fixed messages, since their own may name a status.
+    try:
+        return _run(args, settings)
+    except StatusUnavailable:
+        print("issue statuses are not available", file=sys.stderr)
+        return 1
+    except StatusNotApplied:
+        print("issue status was not applied", file=sys.stderr)
+        return 1

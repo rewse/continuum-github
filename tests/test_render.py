@@ -82,15 +82,13 @@ def test_severity_label() -> None:
 
 def test_labels_for_an_urgent_pentest_finding() -> None:
     assert issue_labels(PENTEST_HIGH) == [
-        "new",
         "severity:high",
         "pentest",
         "repo:ansible-playbooks",
         "site:grafana.example.com",
         "urgent",
     ]
-    assert issue_labels(CODE_MEDIUM, status="pending") == [
-        "pending",
+    assert issue_labels(CODE_MEDIUM) == [
         "severity:medium",
         "code-vuln",
         "repo:actions",
@@ -99,6 +97,11 @@ def test_labels_for_an_urgent_pentest_finding() -> None:
 
 def test_site_label() -> None:
     assert site_label("nas.example.com") == "site:nas.example.com"
+
+
+def test_labels_carry_no_state_label() -> None:
+    for detection in (PENTEST_HIGH, CODE_MEDIUM, CODE_REVIEW_HIGH):
+        assert {"new", "pending", "wip"}.isdisjoint(issue_labels(detection))
 
 
 def test_pentest_without_a_site_gets_no_site_label() -> None:
@@ -281,7 +284,6 @@ def test_urgent_body_without_a_mention_starts_with_the_table() -> None:
 
 def test_code_review_labels_and_table_show_the_location() -> None:
     assert issue_labels(CODE_REVIEW_HIGH) == [
-        "new",
         "severity:high",
         "code-review",
         "repo:actions",

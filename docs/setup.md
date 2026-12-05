@@ -152,12 +152,20 @@ The command sends all repositories in one `UpdateIntegratedResources` call. It t
 
 ## 8. Create the GitHub labels
 
+The actions track each issue's state with [issue statuses](https://docs.github.com/en/issues/tracking-your-work-with-issues/learning-about-issues/about-issue-statuses), which are in public preview, and fail in a repository that does not have them. Open any issue in the report repository, or create a test issue, and check that its header has a status dropdown with Backlog, In progress, and In review. You can also list the statuses:
+
+```sh
+gh api repos/example-org/security-findings/planning-statuses --jq '.[].name'
+```
+
+Then create the labels:
+
 ```sh
 GITHUB_TOKEN="$(gh auth token)" REPORT_REPOSITORY=example-org/security-findings \
   uvx --from "git+https://github.com/rewse/continuum-github@$SHA" continuum-github setup labels
 ```
 
-The command creates the state, severity, source, `urgent`, `weekly-report`, `repo:<name>`, and `site:<domain>` labels in the report repository, skipping the ones that exist. Create them before the first sync, because GitHub can drop a label that the token is not allowed to create. Rerun it after adding a repository or a site to `targets.toml`.
+The command creates the severity, source, `urgent`, `weekly-report`, `repo:<name>`, and `site:<domain>` labels in the report repository, skipping the ones that exist. It creates no state labels, because the state lives in the issue status. Create the labels before the first sync, because GitHub can drop a label that the token is not allowed to create. Rerun it after adding a repository or a site to `targets.toml`.
 
 ## 9. Register the variables
 
@@ -182,6 +190,8 @@ gh variable set LANGUAGE --repo example-org/security-findings --body ja_JP
 ```
 
 The issue sections and the severity summaries then switch to Japanese as well.
+
+If you upgrade from v0.5 or earlier, the issues use issue statuses instead of the `new`, `wip`, and `pending` labels. Sync moves the existing issues on its own; [Moving from the state labels](../README.md#moving-from-the-state-labels) in the README describes how, and how to delete the old labels afterwards.
 
 ## 10. Add the workflows
 

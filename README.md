@@ -28,7 +28,7 @@ Both look for vulnerabilities in a repository's source code and try to exploit w
 
 - An AWS account with AWS Security Agent and AWS Continuum, an Agent Space connected to your repositories through the Security Agent GitHub App, and the code reviews, code-vuln environments, and pentests you want. [examples/infra/](examples/infra/) has CloudFormation templates to start from.
 - An IAM role that GitHub Actions can assume through OIDC, such as the one in [examples/infra/github-actions-role.yaml](examples/infra/github-actions-role.yaml).
-- A private GitHub repository to hold the issues and run the workflows.
+- A private GitHub repository to hold the issues and run the workflows, with [issue statuses](https://docs.github.com/en/issues/tracking-your-work-with-issues/learning-about-issues/about-issue-statuses) available.
 - Optionally, access to a model in Amazon Bedrock. With a model, the actions add a summary and two short explanations to each issue, summarize each severity in the weekly report, and write a visual report, all in the language that the `language` input names. Without one, the issues and the report hold only what the scans returned.
 
 [docs/setup.md](docs/setup.md) walks through the setup.
@@ -242,16 +242,32 @@ The model writes the sections, the summaries, and the visual report in the local
 
 Use the GitHub controls:
 
-- Add `wip` when you start work on it.
-- Close it as completed once fixed, and name the fixing commits in a comment. For a pentest issue, sync then starts a revalidation of that finding. If the finding reproduces, sync reopens the issue as `new`; otherwise it comments that the finding was revalidated and leaves the issue closed. code-review and code-vuln have no revalidation, so the next weekly scan decides.
+- Set the issue's status to In progress when you start work on it.
+- Close it as completed once fixed, and name the fixing commits in a comment. For a pentest issue, sync then starts a revalidation of that finding. If the finding reproduces, sync reopens the issue in Backlog; otherwise it comments that the finding was revalidated and leaves the issue closed. code-review and code-vuln have no revalidation, so the next weekly scan decides.
 - Close it as not planned, with the reason in a comment, when you accept the risk or the finding is a false positive. Sync never reopens these issues, and the weekly report leaves them out.
 - Use Close as duplicate when two issues describe the same finding. Sync moves the duplicate's finding IDs to the issue it duplicates and does not reopen the duplicate.
 
-## Issue states and labels
+## Issue statuses and labels
+
+The state of an issue is its [issue status](https://docs.github.com/en/issues/tracking-your-work-with-issues/learning-about-issues/about-issue-statuses), which GitHub shows in the issue's header, in the issue list, and on the repository's board. Issue statuses are in public preview. The status changes like this:
+
+| Event | Status | Set by |
+|---|---|---|
+| Issue filed | Backlog | sync |
+| Work starts | In progress | owner |
+| First miss by a completed scan | In review | sync |
+| Found again while In review | The status before In review | sync |
+| Second completed scan in a row misses it | Done (closed as completed) | sync |
+| Finding withdrawn | Not planned (closed as not planned) | sync |
+| Sync reopens the issue | Backlog | sync |
+| Owner closes the issue | The status of the close reason | GitHub |
+
+Sync never sets Todo, so you can use it as you like. GitHub also moves statuses on its own, for example to Todo when someone is assigned, and sync leaves those changes in place.
+
+The labels describe the finding:
 
 | Kind | Labels |
 |---|---|
-| State | `new`, `wip`, `pending` (one at a time) |
 | Severity | `severity:critical`, `severity:high`, `severity:medium` |
 | Source | `code-review`, `code-vuln`, `pentest` |
 | Target | `repo:<name>`, `site:<domain>` (pentest only) |
@@ -259,18 +275,32 @@ Use the GitHub controls:
 
 ```mermaid
 stateDiagram-v2
-  [*] --> new: filed
-  new --> wip: owner starts work
-  new --> pending: missed by a completed scan
-  wip --> pending: missed by a completed scan
-  pending --> new: found again
-  pending --> closed: missed by the next completed scan too
-  new --> closed: owner closes
-  wip --> closed: owner closes
-  closed --> new: found by a scan that started after the close
+  [*] --> Backlog: filed
+  Backlog --> Todo: owner sets Todo
+  Backlog --> InProgress: owner starts work
+  Todo --> InProgress: owner starts work
+  Backlog --> InReview: missed by a completed scan
+  Todo --> InReview: missed by a completed scan
+  InProgress --> InReview: missed by a completed scan
+  InReview --> Backlog: found again, back to the status before In review
+  InReview --> Todo: found again, back to the status before In review
+  InReview --> InProgress: found again, back to the status before In review
+  InReview --> Closed: missed by the next completed scan too (Done)
+  Backlog --> Closed: owner closes (status of the close reason)
+  Todo --> Closed: owner closes (status of the close reason)
+  InProgress --> Closed: owner closes (status of the close reason)
+  InReview --> Closed: owner closes (status of the close reason)
+  Backlog --> Closed: finding withdrawn (Not planned)
+  Todo --> Closed: finding withdrawn (Not planned)
+  InProgress --> Closed: finding withdrawn (Not planned)
+  InReview --> Closed: finding withdrawn (Not planned)
+  Closed --> Backlog: found by a scan that started after the close
+  InProgress: In progress
+  InReview: In review
+  Closed: Done, Not planned, or Duplicate
 ```
 
-Only completed scans of the issue's own target move it: the site's pentest, the repository's code review, or the repository's code-vuln environment. A failed or unfinished scan changes nothing. After two completed scans in a row miss a finding, sync closes the issue as completed with a comment. If a scan that started after the close finds it again, sync reopens the issue as `new` and comments.
+Only completed scans of the issue's own target move it: the site's pentest, the repository's code review, or the repository's code-vuln environment. A failed or unfinished scan changes nothing. The first miss sets In review and remembers the status the issue had, and a scan that finds the finding again while the issue is still In review sets that status back. Only Backlog, Todo, and In progress come back this way. If you changed the status in the meantime, sync keeps yours. Sync leaves alone an In review that it did not set itself, such as one from a linked pull request, and only counts the misses. After two completed scans in a row miss a finding, sync closes the issue as completed, sets Done, and comments. If a scan that started after the close finds it again, sync reopens the issue in Backlog and comments.
 
 When a scan changes a finding's severity or validation result, sync updates the labels, the title, and the table at the top of the issue. When Continuum or Security Agent withdraws a finding, or a code-vuln issue settles below Medium, sync comments, removes the severity and `urgent` labels, and closes the issue as not planned. If a later scan finds the finding again at Medium or above, sync reopens the issue with its labels.
 
@@ -278,9 +308,29 @@ code-review findings carry no ID that stays the same across runs, so sync matche
 
 Sync reads state only from issues that `github-actions[bot]` created, and ignores hidden markers in anyone else's issues. Create the labels with `continuum-github setup labels` before the first run, as [docs/setup.md](docs/setup.md) describes, because GitHub can drop a label that the token is not allowed to create.
 
+### Moving from the state labels
+
+Earlier versions marked the state with the labels `new`, `wip`, and `pending`. Each sync moves its own issues from those labels to statuses before it does anything else:
+
+- An open issue with a state label gets the matching status: `new` becomes Backlog, `wip` In progress, and `pending` In review. When an issue has more than one, `wip` wins over `pending`, and `pending` over `new`. Sync sets the status only when the issue has none or has Backlog, because any other status was set by you or by GitHub after statuses arrived. It removes the state labels either way.
+- A closed issue without a status gets the status of its close reason: Done, Not planned, or Duplicate. A duplicate gets Duplicate only when sync knows the issue it duplicates; otherwise it stays without a status.
+- A closed issue that still has a state label loses it.
+
+The job log counts the moved issues as `migrated=`. Issues already moved are left alone. On a repository with many issues, the first sync may need more than one run to finish the move, because writes are paced and each later run continues where the last one stopped. When `migrated=0` and no issue has a state label, you can delete the label definitions:
+
+```sh
+gh label delete new --repo example-org/security-findings --yes
+gh label delete pending --repo example-org/security-findings --yes
+gh label delete wip --repo example-org/security-findings --yes
+```
+
+### Repositories without issue statuses
+
+Sync and the report need issue statuses. When the report repository cannot read them, the `sync` and `report` actions print `issue statuses are not available` and fail. When GitHub accepts a write but the issue does not get the status, they print `issue status was not applied` and fail. They do not fall back to labels.
+
 ## Weekly report
 
-The `report` action posts an issue titled `Continuum weekly report YYYY-Www` with the label `weekly-report`. The body counts open, new, and closed findings per severity and per repository, names the scans that did not complete, and lists the open findings and the findings closed that week in collapsed sections. A list that does not fit in the body continues in comments. Findings closed as not planned by the owner or as duplicates do not count as closed.
+The `report` action posts an issue titled `Continuum weekly report YYYY-Www` with the label `weekly-report`. The body counts open, new, and closed findings per severity and per repository, names the scans that did not complete, and lists the open findings and the findings closed that week in collapsed sections. Each open finding carries its status, severity, and source as tags, such as `[In progress] [high] [pentest]`. A list that does not fit in the body continues in comments. Findings closed as not planned by the owner or as duplicates do not count as closed.
 
 A scan did not complete when its latest job failed, stopped, or is missing, or when it last completed more than 8 days ago. For pentests, the `pentest-max-age-days` input sets that limit, because their schedules are yours. Keep the default for weekly pentests, and raise it to a day or two longer than the interval for less frequent ones, such as `32` for monthly pentests.
 
