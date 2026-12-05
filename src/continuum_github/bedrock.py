@@ -1,6 +1,7 @@
 """Asks a Bedrock model for report text through the Converse API."""
 
 import json
+import os
 import re
 import sys
 from collections.abc import Sequence
