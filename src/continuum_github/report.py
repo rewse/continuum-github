@@ -9,7 +9,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timedelta
-from html.parser import HTMLParser
 from pathlib import Path
 
 from continuum_github.bedrock import ModelLike
@@ -63,10 +62,12 @@ _NO_KIT_ERRORS = (
     "The rendered page has no kit; add "
     '<link rel="stylesheet" href="kit.css" data-ve-kit> to <head>.'
 )
-# Model-written <meta http-equiv> values the page must not keep: refresh
+# Model-written <meta http-equiv> tags the page must not keep: refresh
 # navigates away without script, which no CSP blocks, and a CSP of its own
-# would only confuse readers of the page.
-_DROPPED_HTTP_EQUIV = frozenset({"content-security-policy", "refresh"})
+# would only confuse readers of the page. The page needs none of them,
+# because render.mjs writes the charset and viewport meta tags.
+_META_START_RE = re.compile(r"<meta(?=[\t\n\f\r />])", re.IGNORECASE)
+_WS_CHARS = "\t\n\f\r "
 _WS = r"[\t\n\f\r ]"
 _ATTR = rf"""(?:{_WS}+[^\t\n\f\r "'>/=]+(?:{_WS}*={_WS}*(?:"[^"]*"|'[^']*'|[^\t\n\f\r "'=<>`]+))?)"""
 # The longest start of the page that a browser parses as nothing but a
@@ -639,39 +640,91 @@ def _script_hash(text: str) -> str:
     return f"'sha256-{base64.b64encode(digest).decode('ascii')}'"
 
 
-class _DroppedMetaFinder(HTMLParser):
-    """Collects the spans of the <meta> tags to drop, as the parser reads them.
+def _meta_tag(html: str, start: int) -> tuple[int, bool]:
+    """Reads the <meta> start tag whose attributes begin at start.
 
-    The parser skips script contents and comments, reads quoted attribute
-    values that contain ">", and decodes character references in values, so
-    "&#114;efresh" counts as refresh.
+    Returns the index after the tag and whether it has an http-equiv
+    attribute. The attributes are read with the start tag states of the
+    HTML tokenizer, so the tag ends where a browser ends it, and a tag cut
+    off by the end of the page ends there.
     """
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.spans: list[tuple[int, int, str]] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "meta" and any(
-            name == "http-equiv"
-            and (value or "").strip().lower() in _DROPPED_HTTP_EQUIV
-            for name, value in attrs
-        ):
-            line, column = self.getpos()
-            self.spans.append((line, column, self.get_starttag_text() or ""))
+    state = "before_name"
+    name: list[str] = []
+    has_http_equiv = False
+    i = start
+    while i < len(html):
+        char = html[i]
+        i += 1
+        if state in ("before_name", "after_name"):
+            if char in _WS_CHARS:
+                continue
+            if char == "/":
+                state = "before_name"
+            elif char == ">":
+                return i, has_http_equiv
+            elif char == "=" and state == "after_name":
+                state = "before_value"
+            else:
+                name = [char.lower()]
+                state = "name"
+        elif state == "name":
+            if char in _WS_CHARS or char in "/>=":
+                has_http_equiv |= "".join(name) == "http-equiv"
+                if char == "=":
+                    state = "before_value"
+                else:
+                    state = "after_name"
+                    i -= 1
+            else:
+                name.append(char.lower())
+        elif state == "before_value":
+            if char in _WS_CHARS:
+                continue
+            if char == ">":
+                return i, has_http_equiv
+            state = {'"': "double", "'": "single"}.get(char, "unquoted")
+            if state == "unquoted":
+                i -= 1
+        elif state in ("double", "single"):
+            if char == ('"' if state == "double" else "'"):
+                state = "after_quoted"
+        elif state == "after_quoted":
+            state = "before_name"
+            if char not in _WS_CHARS:
+                i -= 1
+        elif char in _WS_CHARS:  # unquoted value
+            state = "before_name"
+        elif char == ">":
+            return i, has_http_equiv
+    if state == "name":
+        has_http_equiv |= "".join(name) == "http-equiv"
+    return len(html), has_http_equiv
 
 
 def _drop_meta(html: str) -> str:
-    """Removes the <meta> tags whose http-equiv is in _DROPPED_HTTP_EQUIV."""
-    finder = _DroppedMetaFinder()
-    finder.feed(html)
-    finder.close()
-    line_starts = [0] + [m.end() for m in re.finditer("\n", html)]
-    for line, column, text in reversed(finder.spans):
-        start = line_starts[line - 1] + column
-        if text and html.startswith(text, start):
-            html = html[:start] + html[start + len(text) :]
-    return html
+    """Removes every <meta> tag with an http-equiv attribute.
+
+    The tags are removed wherever they appear, including in comments and in
+    style and script contents, because a style or script element inside
+    <svg> or <math> holds markup that browsers parse as elements. Removal
+    repeats until no such tag is left, so that the text around a removed tag
+    cannot join into a new one.
+    """
+    while True:
+        parts = []
+        pos = 0
+        search = 0
+        while match := _META_START_RE.search(html, search):
+            end, drop = _meta_tag(html, match.end())
+            if drop:
+                parts.append(html[pos : match.start()])
+                pos = search = end
+            else:
+                search = match.start() + 1
+        if pos == 0:
+            return html
+        parts.append(html[pos:])
+        html = "".join(parts)
 
 
 def add_content_security_policy(html: str, skill_dir: Path) -> str | None:
@@ -679,8 +732,8 @@ def add_content_security_policy(html: str, skill_dir: Path) -> str | None:
 
     Returns None when the page has no script element that kit/render.mjs
     builds from the kit files in skill_dir, which is the case for a source
-    that render.mjs writes as given. Model-written <meta> refresh and CSP
-    tags are removed first. The CSP meta goes before every element of the
+    that render.mjs writes as given. Model-written <meta http-equiv> tags
+    are removed first. The CSP meta goes before every element of the
     page, so the browser applies it to all of them, followed by a charset
     meta that keeps the charset within the bytes browsers scan for it.
     """
