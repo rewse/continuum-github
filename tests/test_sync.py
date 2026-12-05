@@ -32,6 +32,7 @@ from continuum_github.state import parse_state
 from continuum_github.state import render_state
 from continuum_github.statuses import BACKLOG
 from continuum_github.statuses import DONE
+from continuum_github.statuses import DUPLICATE
 from continuum_github.statuses import IN_PROGRESS
 from continuum_github.statuses import IN_REVIEW
 from continuum_github.sync import SyncCounts
@@ -184,7 +185,12 @@ def test_revalidation_without_a_pentest_id_fails_only_that_issue() -> None:
     github = FakeGitHub(
         issues=[
             _issue_item(
-                2, keys=("k1",), open=False, state_reason="completed", pentest_id=None
+                2,
+                keys=("k1",),
+                open=False,
+                state_reason="completed",
+                status=DONE,
+                pentest_id=None,
             ),
             _issue_item(
                 3, keys=("gone",), status=IN_REVIEW, misses=1, checked_scan="j1"
@@ -448,14 +454,14 @@ def test_sorted_labels_are_sent_with_the_status() -> None:
             _issue_item(
                 1,
                 keys=("k1",),
-                labels=("severity:medium", "wip", "site:x.example.com"),
+                labels=("severity:medium", "pentest", "site:x.example.com"),
             )
         ]
     )
     high = replace(_det("k1"), severity=Severity.HIGH)
     pentest = FakePentest(scans={"weekly-x": _scan(found=(high,))})
     run_sync(TARGETS, github, pentest, FakeCodeVuln(), FakeCodeReview())
-    assert github.labels == {1: ["severity:high", "site:x.example.com", "wip"]}
+    assert github.labels == {1: ["pentest", "severity:high", "site:x.example.com"]}
 
 
 def test_unchanged_labels_and_state_are_not_sent() -> None:
@@ -486,6 +492,7 @@ def test_reopen_sends_open_and_reopened() -> None:
                 open=False,
                 labels=("site:x.example.com",),
                 state_reason="completed",
+                status=DONE,
                 auto_closed="absent",
                 sections=True,
             )
@@ -912,3 +919,105 @@ def test_fill_sections_passes_the_language() -> None:
     )
     (prompt,) = model.prompts
     assert "in the language of the locale ja_JP" in prompt
+
+
+def _http_error() -> httpx.HTTPStatusError:
+    request = httpx.Request("PATCH", "https://api.github.com/x")
+    return httpx.HTTPStatusError(
+        "boom", request=request, response=httpx.Response(502, request=request)
+    )
+
+
+def test_run_sync_migrates_before_planning() -> None:
+    github = FakeGitHub(
+        issues=[
+            _issue_item(
+                1,
+                keys=("k1",),
+                labels=("pending", "pentest", "site:x.example.com"),
+                status=BACKLOG,
+            )
+        ]
+    )
+    pentest = FakePentest(scans={"weekly-x": _scan()})
+    counts = run_sync(TARGETS, github, pentest, FakeCodeVuln(), FakeCodeReview())
+    assert counts.migrated == 1
+    assert github.updates[0] == (1, {"status": IN_REVIEW})
+    assert github.labels == {1: ["pentest", "site:x.example.com"]}
+    assert github.issue_statuses == {1: IN_REVIEW}
+    # The first miss of the migrated issue keeps In review and the Backlog it
+    # came from.
+    state = _state(github.bodies[1])
+    assert (state.misses, state.pending_from) == (1, BACKLOG)
+    assert counts.pending == 0
+
+
+def test_planning_reads_the_migrated_labels_and_status() -> None:
+    detection = replace(_det("k1"), severity=Severity.HIGH)
+    item = _issue_item(
+        1,
+        keys=("k1",),
+        labels=("pending", "severity:medium", "site:x.example.com"),
+        status=BACKLOG,
+    )
+    item["title"] = "[MEDIUM] finding"
+    item["body"] = issue_body(_det("k1"), _state(item["body"]), None, "")
+    github = FakeGitHub(issues=[item])
+    pentest = FakePentest(scans={"weekly-x": _scan(found=(detection,))})
+    counts = run_sync(TARGETS, github, pentest, FakeCodeVuln(), FakeCodeReview())
+    assert counts.migrated == 1
+    # Planning restores the Backlog the migration recorded and writes labels
+    # without the state label.
+    assert github.labels == {1: ["severity:high", "site:x.example.com"]}
+    assert github.issue_statuses == {1: BACKLOG}
+    assert _state(github.bodies[1]).pending_from is None
+
+
+def test_failed_migration_does_not_stop_the_run() -> None:
+    error = _http_error()
+
+    class Failing(FakeGitHub):
+        def update_issue(self, number: int, **fields) -> None:
+            if number == 1:
+                raise error
+            super().update_issue(number, **fields)
+
+    github = Failing(
+        issues=[
+            _issue_item(n, labels=("site:x.example.com", "wip"), status=BACKLOG)
+            for n in (1, 2)
+        ]
+    )
+    counts = run_sync(
+        TARGETS, github, FakePentest(scans={}), FakeCodeVuln(), FakeCodeReview()
+    )
+    assert (counts.migrated, counts.failed) == (1, 1)
+    assert github.updates == [(2, {"status": IN_PROGRESS})]
+    assert github.labels == {2: ["site:x.example.com"]}
+
+
+def test_duplicate_id_comes_from_any_issue() -> None:
+    canonical = _issue_item(7)
+    canonical["user"] = {"login": "octocat"}
+    merged = _issue_item(
+        6, open=False, state_reason="duplicate", status=None, merged_into=7
+    )
+    github = FakeGitHub(
+        issues=[
+            _issue_item(5, open=False, state_reason="duplicate", status=None),
+            merged,
+            canonical,
+        ],
+        canonicals={5: 7},
+    )
+    counts = run_sync(
+        TARGETS, github, FakePentest(scans={}), FakeCodeVuln(), FakeCodeReview()
+    )
+    assert counts.migrated == 2
+    migrated = [
+        (number, fields) for number, fields in github.updates if "status" in fields
+    ]
+    assert migrated == [
+        (5, {"status": DUPLICATE, "duplicate_issue_id": 1007}),
+        (6, {"status": DUPLICATE, "duplicate_issue_id": 1007}),
+    ]

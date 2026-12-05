@@ -20,6 +20,8 @@ from continuum_github.config import Site
 from continuum_github.config import Targets
 from continuum_github.config import code_review_title
 from continuum_github.config import environment_name
+from continuum_github.migrate import Migration
+from continuum_github.migrate import plan_migration
 from continuum_github.models import Detection
 from continuum_github.models import RevalidationResult
 from continuum_github.models import Severity
@@ -129,6 +131,7 @@ class SyncCounts:
     needs_sections: int
     failed: int = 0
     started: int = 0
+    migrated: int = 0
 
 
 def _site(targets: Targets, pentest: str) -> Site | None:
@@ -263,6 +266,58 @@ def _revalidations(
     return results
 
 
+def _duplicate_ids(
+    records: Sequence[Record],
+    canonicals: Mapping[int, int],
+    issue_ids: Mapping[int, int],
+) -> dict[int, int]:
+    """Maps each duplicate to the id of its canonical issue.
+
+    The canonical is the one looked up in this run or, for a duplicate merged
+    earlier, the one recorded in its state. It may be any issue in the
+    repository, not only one this workflow filed.
+    """
+    duplicate_ids = {}
+    for record in records:
+        canonical = canonicals.get(record.number, record.state.merged_into)
+        if canonical is None:
+            continue
+        issue_id = issue_ids.get(canonical)
+        if issue_id is not None:
+            duplicate_ids[record.number] = issue_id
+    return duplicate_ids
+
+
+def _migrate(
+    github: GitHubLike, record: Record, migration: Migration, statuses: StatusMap
+) -> Record:
+    """Writes one migration and returns the record as it is afterwards."""
+    fields: dict[str, Any] = {}
+    labels = record.labels - migration.remove_labels
+    if migration.remove_labels:
+        fields["labels"] = sorted(labels)
+    body = record.body
+    if migration.state != record.state:
+        body = fit_body(replace_state(record.body, migration.state))
+        fields["body"] = body
+    status_id, status_name = record.status_id, record.status_name
+    if migration.status is not None:
+        fields["status"] = migration.status
+        status_id = statuses.ids.get(migration.status)
+        status_name = migration.status
+    if migration.duplicate_issue_id is not None:
+        fields["duplicate_issue_id"] = migration.duplicate_issue_id
+    github.update_issue(record.number, **fields)
+    return dataclasses.replace(
+        record,
+        body=body,
+        labels=labels,
+        state=migration.state,
+        status_id=status_id,
+        status_name=status_name,
+    )
+
+
 @dataclass(frozen=True)
 class _Applied:
     open_without_sections: bool
@@ -390,14 +445,41 @@ def run_sync(
     not reported, because it can repeat finding details. A failed update is
     planned again by the next run.
 
+    Issues still on the state labels are migrated to issue statuses before
+    planning; a failed migration is counted as failed and retried by the
+    next run, and planning goes on with the issue as it was.
+
     Raises:
         StatusUnavailable: The repository has no usable issue statuses.
         StatusNotApplied: GitHub did not set the status of a created or
             updated issue.
     """
     statuses = github.status_map()
-    records = records_from_issues(github.issues())
+    issues = github.issues()
+    records = records_from_issues(issues)
     canonicals = _canonicals(github, records)
+
+    # Migrations are written before planning, and planning reads the migrated
+    # records, so it does not write the old labels or statuses back.
+    issue_ids = {item["number"]: item["id"] for item in issues}
+    migrations = {
+        migration.number: migration
+        for migration in plan_migration(
+            records, statuses, _duplicate_ids(records, canonicals, issue_ids)
+        )
+    }
+    migrated = failed = 0
+    for index, record in enumerate(records):
+        migration = migrations.get(record.number)
+        if migration is None:
+            continue
+        try:
+            records[index] = _migrate(github, record, migration, statuses)
+        except _ISOLATED:
+            failed += 1
+        else:
+            migrated += 1
+
     revalidations = _revalidations(pentest, records)
     plan = plan_sync(
         collect_scans(targets, pentest, code_vuln, code_review),
@@ -409,7 +491,7 @@ def run_sync(
         mention,
     )
 
-    created = failed = 0
+    created = 0
     for candidate in plan.creations:
         try:
             _create(
@@ -446,6 +528,7 @@ def run_sync(
         revalidations=revalidations_started,
         needs_sections=needs_sections,
         failed=failed,
+        migrated=migrated,
     )
 
 

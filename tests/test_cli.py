@@ -21,6 +21,8 @@ from continuum_github.models import CompletedScan
 from continuum_github.models import Detection
 from continuum_github.models import Severity
 from continuum_github.models import TargetScan
+from continuum_github.statuses import StatusNotApplied
+from continuum_github.statuses import StatusUnavailable
 from continuum_github.sync import SyncCounts
 
 DAY1 = datetime(2026, 11, 1, tzinfo=UTC)
@@ -35,12 +37,12 @@ def test_sync_prints_counts_and_writes_github_output(
     monkeypatch.setenv("GITHUB_TOKEN", "t")
     monkeypatch.setenv("REPORT_REPOSITORY", "example-org/security-findings")
     monkeypatch.setattr(
-        cli, "_sync", lambda settings, targets: SyncCounts(1, 0, 0, 0, 0, 1, 2, 3)
+        cli, "_sync", lambda settings, targets: SyncCounts(1, 0, 0, 0, 0, 1, 2, 3, 4)
     )
     assert cli.main(["sync", "--targets", str(TARGETS_PATH)]) == 0
     assert capsys.readouterr().out == (
         "created=1 pending=0 closed=0 reopened=0 revalidations=0 "
-        "needs_sections=1 failed=2 started=3\n"
+        "needs_sections=1 failed=2 started=3 migrated=4\n"
     )
     assert output.read_text() == "needs-sections=1\n"
 
@@ -64,7 +66,7 @@ def test_sync_without_github_output_only_prints(tmp_path, monkeypatch, capsys) -
     assert cli.main(["sync", "--targets", str(targets)]) == 0
     assert capsys.readouterr().out == (
         "created=0 pending=2 closed=0 reopened=0 revalidations=0 "
-        "needs_sections=0 failed=0 started=0\n"
+        "needs_sections=0 failed=0 started=0 migrated=0\n"
     )
     assert seen == [("as-1", 1)]
 
@@ -185,3 +187,34 @@ def test_sync_puts_the_configured_mention_on_an_urgent_issue(monkeypatch) -> Non
     cli._sync(settings, targets)
     ((_, body, _),) = github.created
     assert body.startswith("@octocat\n\n| Field | Value |")
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (
+            StatusUnavailable("issue status is not available: Backlog"),
+            "issue statuses are not available",
+        ),
+        (StatusNotApplied("status not applied: Done"), "issue status was not applied"),
+    ],
+)
+def test_sync_without_usable_statuses_fails_with_a_fixed_message(
+    monkeypatch, capsys, error, message
+) -> None:
+    monkeypatch.setenv("AGENT_SPACE_ID", "as-1")
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setenv("REPORT_REPOSITORY", "example-org/security-findings")
+
+    class Unavailable(FakeGitHub):
+        def status_map(self):
+            raise error
+
+    @contextmanager
+    def fake_clients(settings):
+        yield Unavailable(), FakePentest(scans={}), FakeCodeVuln(), FakeCodeReview()
+
+    monkeypatch.setattr(cli, "_clients", fake_clients)
+    assert cli.main(["sync", "--targets", str(TARGETS_PATH)]) == 1
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", f"{message}\n")

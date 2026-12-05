@@ -4,6 +4,7 @@ import argparse
 import dataclasses
 import json
 import os
+import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from datetime import UTC
@@ -40,6 +41,8 @@ from continuum_github.setup import ensure_code_reviews
 from continuum_github.setup import ensure_collector
 from continuum_github.setup import ensure_environments
 from continuum_github.setup import label_definitions
+from continuum_github.statuses import StatusNotApplied
+from continuum_github.statuses import StatusUnavailable
 from continuum_github.sync import SyncCounts
 from continuum_github.sync import collect_scans
 from continuum_github.sync import fill_sections
@@ -371,14 +374,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Only the count is printed; finding details never reach the workflow log.
         print(f"filled={_sections(settings, targets)}")
         return 0
-    counts = _sync(settings, targets)
+    # The errors get fixed messages, since their own may name a status.
+    try:
+        counts = _sync(settings, targets)
+    except StatusUnavailable:
+        print("issue statuses are not available", file=sys.stderr)
+        return 1
+    except StatusNotApplied:
+        print("issue status was not applied", file=sys.stderr)
+        return 1
     # Only counts are printed; finding details never reach the workflow log.
     print(
         f"created={counts.created} pending={counts.pending} "
         f"closed={counts.closed} reopened={counts.reopened} "
         f"revalidations={counts.revalidations} "
         f"needs_sections={counts.needs_sections} failed={counts.failed} "
-        f"started={counts.started}"
+        f"started={counts.started} migrated={counts.migrated}"
     )
     _write_output("needs-sections", counts.needs_sections)
     return 0
