@@ -259,7 +259,7 @@ The state of an issue is its [issue status](https://docs.github.com/en/issues/tr
 | Found again while In review | The status before In review | sync |
 | Second completed scan in a row misses it | Done (closed as completed) | sync |
 | Finding withdrawn | Not planned (closed as not planned) | sync |
-| Issue reopened | Backlog | sync |
+| Sync reopens the issue | Backlog | sync |
 | Owner closes the issue | The status of the close reason | GitHub |
 
 Sync never sets Todo, so you can use it as you like. GitHub also moves statuses on its own, for example to Todo when someone is assigned, and sync leaves those changes in place.
@@ -276,22 +276,27 @@ The labels describe the finding:
 ```mermaid
 stateDiagram-v2
   [*] --> Backlog: filed
+  Backlog --> Todo: owner sets Todo
   Backlog --> InProgress: owner starts work
+  Todo --> InProgress: owner starts work
   Backlog --> InReview: missed by a completed scan
+  Todo --> InReview: missed by a completed scan
   InProgress --> InReview: missed by a completed scan
   InReview --> Backlog: found again, back to the status before In review
+  InReview --> Todo: found again, back to the status before In review
   InReview --> InProgress: found again, back to the status before In review
   InReview --> Closed: missed by the next completed scan too (Done)
-  Backlog --> Closed: owner closes
-  InProgress --> Closed: owner closes
-  InReview --> Closed: owner closes
+  Backlog --> Closed: owner closes, or finding withdrawn (Not planned)
+  Todo --> Closed: owner closes, or finding withdrawn (Not planned)
+  InProgress --> Closed: owner closes, or finding withdrawn (Not planned)
+  InReview --> Closed: owner closes, or finding withdrawn (Not planned)
   Closed --> Backlog: found by a scan that started after the close
   InProgress: In progress
   InReview: In review
   Closed: Done, Not planned, or Duplicate
 ```
 
-Only completed scans of the issue's own target move it: the site's pentest, the repository's code review, or the repository's code-vuln environment. A failed or unfinished scan changes nothing. The first miss sets In review and remembers the status the issue had, and a scan that finds the finding again while the issue is still In review sets that status back. Only Backlog, Todo, and In progress come back this way. If you changed the status in the meantime, sync keeps yours. Sync leaves alone an In review that it did not set itself, such as one from a linked pull request, and only counts the misses. After two completed scans in a row miss a finding, sync closes the issue as completed with a comment, and GitHub sets Done. If a scan that started after the close finds it again, sync reopens the issue in Backlog and comments.
+Only completed scans of the issue's own target move it: the site's pentest, the repository's code review, or the repository's code-vuln environment. A failed or unfinished scan changes nothing. The first miss sets In review and remembers the status the issue had, and a scan that finds the finding again while the issue is still In review sets that status back. Only Backlog, Todo, and In progress come back this way. If you changed the status in the meantime, sync keeps yours. Sync leaves alone an In review that it did not set itself, such as one from a linked pull request, and only counts the misses. After two completed scans in a row miss a finding, sync closes the issue as completed, sets Done, and comments. If a scan that started after the close finds it again, sync reopens the issue in Backlog and comments.
 
 When a scan changes a finding's severity or validation result, sync updates the labels, the title, and the table at the top of the issue. When Continuum or Security Agent withdraws a finding, or a code-vuln issue settles below Medium, sync comments, removes the severity and `urgent` labels, and closes the issue as not planned. If a later scan finds the finding again at Medium or above, sync reopens the issue with its labels.
 
