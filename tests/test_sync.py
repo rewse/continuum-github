@@ -1178,3 +1178,139 @@ def test_status_not_applied_on_a_creation_stops_the_run() -> None:
     pentest = FakePentest(scans={"weekly-x": _scan(candidates=(_det("k1"),))})
     with pytest.raises(StatusNotApplied):
         run_sync(TARGETS, NotApplied(), pentest, FakeCodeVuln(), FakeCodeReview())
+
+
+def _urgent(key: str) -> Detection:
+    return replace(_det(key), severity=Severity.CRITICAL, urgent=True)
+
+
+def _create_urgent(writes_sections: bool, mention: str = "@octocat") -> FakeGitHub:
+    github = FakeGitHub()
+    detection = _urgent("k1")
+    run_sync(
+        TARGETS,
+        github,
+        FakePentest(
+            scans={"weekly-x": _scan((detection,))}, detections={"f1": detection}
+        ),
+        FakeCodeVuln(),
+        FakeCodeReview(),
+        mention=mention,
+        writes_sections=writes_sections,
+    )
+    return github
+
+
+def test_urgent_issue_waits_for_its_sections_when_bedrock_is_on() -> None:
+    github = _create_urgent(writes_sections=True)
+    (body,) = github.bodies.values()
+    assert "@octocat" not in body
+    assert _state(body).pending_mention is True
+    assert github.comments == []
+
+
+def test_urgent_issue_gets_a_comment_at_once_when_bedrock_is_off() -> None:
+    github = _create_urgent(writes_sections=False)
+    (number,) = github.bodies
+    assert github.comments == [(number, "@octocat This finding is urgent.")]
+    assert _state(github.bodies[number]).pending_mention is False
+
+
+def test_urgent_issue_without_a_mention_gets_no_comment() -> None:
+    for writes_sections in (True, False):
+        github = _create_urgent(writes_sections, mention="")
+        (body,) = github.bodies.values()
+        assert github.comments == []
+        assert _state(body).pending_mention is False
+
+
+def _pending_item(**state: Any) -> dict[str, Any]:
+    return _issue_item(
+        1,
+        keys=("k1",),
+        labels=("severity:critical", "urgent"),
+        severity="CRITICAL",
+        urgent=True,
+        **state,
+    )
+
+
+def test_fill_sections_comments_the_summary_once() -> None:
+    github = FakeGitHub(issues=[_pending_item(pending_mention=True)])
+    pentest = FakePentest(scans={}, detections={"f1": _urgent("k1")})
+    model = FakeModel('{"summary": "S @alice", "why": "W", "risk": "R"}')
+    filled = fill_sections(
+        TARGETS,
+        github,
+        pentest,
+        FakeCodeVuln(),
+        FakeCodeReview(),
+        model,
+        mention="@octocat",
+    )
+    assert filled == 1
+    assert github.comments == [(1, "@octocat S @&#8203;alice")]
+    state = _state(github.bodies[1])
+    assert (state.sections, state.pending_mention) == (True, False)
+
+
+def test_fill_sections_failure_notifies_once() -> None:
+    github = FakeGitHub(issues=[_pending_item(pending_mention=True)])
+    pentest = FakePentest(scans={}, detections={"f1": _urgent("k1")})
+    model = FakeModel(None, "content_filtered")
+    fill_sections(
+        TARGETS,
+        github,
+        pentest,
+        FakeCodeVuln(),
+        FakeCodeReview(),
+        model,
+        mention="@octocat",
+    )
+    assert github.comments == [(1, "@octocat This finding is urgent.")]
+    body = github.bodies[1]
+    assert _state(body).pending_mention is False
+    assert fallback_note("content_filtered") in body
+    again = FakeGitHub(issues=[{**_pending_item(), "body": body}])
+    fill_sections(
+        TARGETS,
+        again,
+        pentest,
+        FakeCodeVuln(),
+        FakeCodeReview(),
+        model,
+        mention="@octocat",
+    )
+    assert again.comments == [] and again.bodies == {}
+
+
+def test_fill_sections_leaves_old_urgent_issues_uncommented() -> None:
+    github = FakeGitHub(issues=[_pending_item()])
+    pentest = FakePentest(scans={}, detections={"f1": _urgent("k1")})
+    model = FakeModel('{"summary": "S", "why": "W", "risk": "R"}')
+    fill_sections(
+        TARGETS,
+        github,
+        pentest,
+        FakeCodeVuln(),
+        FakeCodeReview(),
+        model,
+        mention="@octocat",
+    )
+    assert github.comments == []
+
+
+def test_fill_sections_drops_the_pending_mention_without_a_mention() -> None:
+    github = FakeGitHub(issues=[_pending_item(pending_mention=True)])
+    pentest = FakePentest(scans={}, detections={"f1": _urgent("k1")})
+    fill_sections(
+        TARGETS,
+        github,
+        pentest,
+        FakeCodeVuln(),
+        FakeCodeReview(),
+        FakeModel(None, "content_filtered"),
+        mention="",
+    )
+    assert github.comments == []
+    assert _state(github.bodies[1]).pending_mention is False

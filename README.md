@@ -134,7 +134,7 @@ Both actions accept these inputs:
 | `bedrock-region` | empty | Region that Bedrock is called in; empty uses `aws-region` |
 | `github-token` | `${{ github.token }}` | Token that reads and writes issues in the report repository; keep the default (see below) |
 | `language` | `en_US` | Locale, such as `ja_JP`, of the text the model writes; empty uses `en_US` |
-| `mention` | empty | Mention, such as `@example-user`, added to urgent issues; empty adds none |
+| `mention` | empty | Mention, such as `@example-user`, in the comment that announces an urgent issue; empty adds none |
 | `report-repository` | `${{ github.repository }}` | Repository, as `owner/name`, that holds the issues; keep the default (see below) |
 | `targets` | `targets.toml` | Path of the targets file in the checkout |
 
@@ -156,9 +156,9 @@ A finding is filed once its result is settled:
 | code-vuln | Continuum's issue reaches status `COMPLETED`, because its severity is provisional until then |
 | pentest | Its validation ends, or its job completes if validation never ends |
 
-An issue is `urgent` when the finding is Critical, or High and confirmed by validation. Every code-vuln finding is confirmed, so all of its High findings are urgent. When the `mention` input is set, an urgent issue mentions it at the top, and an issue that becomes urgent later gets a comment with the mention.
+An issue is `urgent` when the finding is Critical, or High and confirmed by validation. Every code-vuln finding is confirmed, so all of its High findings are urgent. When the `mention` input is set, the issue body carries no mention; a comment does, so that the first line of the notification says what the finding is. When `bedrock-model-id` is set, the comment on a new urgent issue waits for the Summary and reads `@example-user <Summary>`, or `@example-user This finding is urgent.` if the model cannot write it. Without a model, the issue gets the second comment when it is filed. An issue that becomes urgent later gets `@example-user This finding is now urgent.`
 
-The `sync` action files an issue with the scan's details first. When `bedrock-model-id` is set, it then asks the model to add Summary, Why it matters, and Risk if left unresolved sections. The model gets every detail except a pentest's Attack script, because Bedrock's safety filter tends to block prompts that carry one. If the model fails after the retries, the issue keeps only the details and ends with a note saying so, and each later run tries again until one succeeds. Setting `bedrock-model-id` later adds the sections to open issues that lack them, and clearing it leaves written sections in place.
+The `sync` action files an issue with the scan's details first. When `bedrock-model-id` is set, it then asks the model to add Summary, Why it matters, and Risk if left unresolved sections. The body then starts with the Summary, without a heading, followed by the other two sections, the metadata table, and the details. The model gets every detail except a pentest's Attack script, because Bedrock's safety filter tends to block prompts that carry one. If the model fails after the retries, the issue keeps only the details and ends with a note saying so, and each later run tries again until one succeeds. Setting `bedrock-model-id` later adds the sections to open issues that lack them, and clearing it leaves written sections in place.
 
 ### Issue body
 

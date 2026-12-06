@@ -175,7 +175,7 @@ gh variable set AWS_ROLE_ARN --repo example-org/security-findings --body <GitHub
 gh variable set MENTION --repo example-org/security-findings --body @example-user
 ```
 
-`MENTION` is optional. When set, urgent issues mention it; when unset or empty, they mention no one.
+`MENTION` is optional. When set, urgent issues get a comment that mentions it; when unset or empty, they mention no one.
 
 If you upgrade from v0.1, the actions no longer take the `kiro-api-key` input. Remove it from the `with:` of both workflows, and delete the secret:
 

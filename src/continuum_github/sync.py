@@ -39,6 +39,8 @@ from continuum_github.render import issue_labels
 from continuum_github.render import issue_title
 from continuum_github.render import replace_severity
 from continuum_github.render import retitle
+from continuum_github.render import summary_notice
+from continuum_github.render import urgent_filed_notice
 from continuum_github.state import IssueState
 from continuum_github.state import replace_state
 from continuum_github.statuses import BACKLOG
@@ -411,7 +413,14 @@ def _create(
     code_review: CodeReviewLike,
     candidate: Detection,
     mention: str,
+    writes_sections: bool,
 ) -> None:
+    """Files the issue for candidate and has its mention posted.
+
+    An urgent issue gets a comment with mention unless mention is empty.
+    When writes_sections, fill_sections posts it with the summary, so the
+    issue is filed with pending_mention; otherwise it is posted at once.
+    """
     full = full_detection(
         targets,
         pentest,
@@ -428,12 +437,18 @@ def _create(
         if full is None
         else dataclasses.replace(full, extra_finding_ids=candidate.extra_finding_ids)
     )
-    github.create_issue(
+    notify = detection.urgent and bool(mention)
+    state = dataclasses.replace(
+        initial_state(detection), pending_mention=notify and writes_sections
+    )
+    number, _ = github.create_issue(
         issue_title(detection),
-        fit_body(issue_body(detection, initial_state(detection), None)),
+        fit_body(issue_body(detection, state, None)),
         issue_labels(detection),
         status=BACKLOG,
     )
+    if notify and not writes_sections:
+        github.comment(number, urgent_filed_notice(mention))
 
 
 def run_sync(
@@ -444,11 +459,13 @@ def run_sync(
     code_review: CodeReviewLike,
     mention: str = "",
     statuses: StatusMap | None = None,
+    writes_sections: bool = False,
 ) -> SyncCounts:
     """Brings the finding issues in line with the latest scans.
 
-    mention leads the comment on an issue that becomes urgent; an empty
-    mention leaves it out. statuses is the
+    mention leads the comment on an urgent issue; an empty mention leaves it
+    out. writes_sections says that fill_sections runs after sync, so the
+    comment on a new urgent issue waits for its summary. statuses is the
     repository's status map when the caller has already read it; without
     one, the run reads it before anything else.
 
@@ -516,7 +533,14 @@ def run_sync(
     for candidate in plan.creations:
         try:
             _create(
-                targets, github, pentest, code_vuln, code_review, candidate, mention
+                targets,
+                github,
+                pentest,
+                code_vuln,
+                code_review,
+                candidate,
+                mention,
+                writes_sections,
             )
         except _ISOLATED:
             failed += 1
@@ -571,7 +595,10 @@ def fill_sections(
     Issues whose detection cannot be read are left for a later run.
     An issue for which the model gives no valid answer gets fallback_note
     with the reason, rewritten only when the reason changes, and is retried
-    by a later run. Returns the number of issues filled.
+    by a later run. An urgent issue with pending_mention gets a comment
+    with mention and its summary, or with urgent_filed_notice when the
+    model gives no answer, once; an empty mention clears pending_mention
+    without a comment. Returns the number of issues filled.
     """
     filled = 0
     for record in records_from_issues(github.issues()):
@@ -593,10 +620,18 @@ def fill_sections(
         if detection is None:
             continue
         sections = finding_sections(model, detection, language)
+        pending = state.pending_mention
+        notify = pending and state.urgent and bool(mention)
+        state = dataclasses.replace(state, pending_mention=False)
+        # The comment goes before the body that clears pending_mention: if the
+        # body fails, a later run comments again, while the other order would
+        # leave the issue without any notification when the comment fails.
         if isinstance(sections, Failure):
-            # Writes the note again only when its reason changes; a later run
-            # retries the sections.
-            if fallback_note(sections.reason) not in record.body:
+            if notify:
+                github.comment(record.number, urgent_filed_notice(mention))
+            # Writes the note again only when its reason changes or
+            # pending_mention is cleared; a later run retries the sections.
+            if pending or fallback_note(sections.reason) not in record.body:
                 github.update_issue(
                     record.number,
                     body=fit_body(
@@ -604,6 +639,8 @@ def fill_sections(
                     ),
                 )
             continue
+        if notify:
+            github.comment(record.number, summary_notice(mention, sections.summary))
         state = dataclasses.replace(state, sections=True)
         github.update_issue(
             record.number,
