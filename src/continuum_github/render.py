@@ -154,8 +154,13 @@ def urgent_filed_notice(mention: str) -> str:
 
 
 def summary_notice(mention: str, summary: str) -> str:
-    """Returns the comment that mentions an urgent issue with its summary."""
-    return f"{mention} {escape_text(summary.strip())}"
+    """Returns the comment that mentions an urgent issue with its summary.
+
+    The summary follows mention on the first line, where a fence cannot
+    open, so it is escaped after a leading space, which escape_text also
+    keeps from opening a fence.
+    """
+    return mention + escape_text(" " + summary.strip())
 
 
 def initial_state(detection: Detection) -> IssueState:

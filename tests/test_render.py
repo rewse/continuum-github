@@ -298,6 +298,13 @@ def test_mention_comments_lead_with_the_mention() -> None:
     assert summary_notice("@octocat", " @alice XSS\n") == "@octocat @&#8203;alice XSS"
 
 
+def test_summary_notice_escapes_a_leading_fence_as_prose() -> None:
+    # After the mention, the first fence cannot open, so the text under it is
+    # prose; the later fence opens and keeps @bob as code.
+    notice = summary_notice("@octocat", "```\n@alice ![a](u)\n```\n@bob")
+    assert notice == "@octocat ```\n@&#8203;alice !\\[a](u)\n```\n@bob"
+
+
 def test_urgent_body_without_sections_starts_with_the_table() -> None:
     assert PENTEST_HIGH.urgent
     body = issue_body(PENTEST_HIGH, initial_state(PENTEST_HIGH), None)
