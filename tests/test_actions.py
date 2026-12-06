@@ -10,9 +10,14 @@ ACTIONS = ("report", "sync")
 PINNED_USE = re.compile(r"^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$")
 VERSION_COMMENT = re.compile(r"@[0-9a-f]{40}  # v\d+\.\d+\.\d+$")
 USE_LINE = re.compile(
-    r"^\s*(?:- )?uses: (?P<action>[^@\s]+)@(?P<pin>[0-9a-f]{40}  # \S+)$",
+    r"^\s*(?:- )?uses: (?P<action>[^@\s]+)@(?P<sha>[0-9a-f]{40})  # (?P<version>\S+)$",
     re.MULTILINE,
 )
+TAGGED_USE_LINE = re.compile(
+    r"^\s*(?:- )?uses: (?P<action>[^@\s]+)@(?P<version>v\d+\.\d+\.\d+)$",
+    re.MULTILINE,
+)
+WORKFLOWS = ROOT / ".github" / "workflows"
 
 
 def _path(name: str) -> Path:
@@ -61,21 +66,31 @@ def test_actions_are_composite_and_pin_every_use() -> None:
         assert all(VERSION_COMMENT.search(line) for line in lines), lines
 
 
-def _pins(paths: list[Path]) -> dict[str, set[str]]:
-    pins: dict[str, set[str]] = {}
-    for path in paths:
-        for match in USE_LINE.finditer(path.read_text()):
-            pins.setdefault(match["action"], set()).add(match["pin"])
-    return pins
+def _workflow_versions() -> dict[str, set[str]]:
+    versions: dict[str, set[str]] = {}
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        for match in TAGGED_USE_LINE.finditer(path.read_text()):
+            versions.setdefault(match["action"], set()).add(match["version"])
+    return versions
 
 
-def test_actions_pin_shared_uses_like_the_workflows() -> None:
-    workflows = _pins(sorted((ROOT / ".github/workflows").glob("*.yml")))
-    actions = _pins([_path(name) for name in ACTIONS])
-    shared = actions.keys() & workflows.keys()
+def test_actions_pin_shared_uses_at_the_workflows_locked_commits() -> None:
+    # The composite actions cannot use the lockfile, so their SHA pins must
+    # match the commits that actions.lock records for the same versions.
+    deps = yaml.safe_load((WORKFLOWS / "actions.lock").read_text())["dependencies"]
+    workflows = _workflow_versions()
+    shared = 0
+    for name in ACTIONS:
+        for match in USE_LINE.finditer(_path(name).read_text()):
+            action = match["action"]
+            if action not in workflows:
+                continue
+            shared += 1
+            assert workflows[action] == {match["version"]}, action
+            repo = "/".join(action.split("/")[:2])
+            entry = deps[f"{repo}@{match['version']}"]
+            assert entry["commit"] == f"sha1-{match['sha']}", action
     assert shared
-    for action in shared:
-        assert actions[action] == workflows[action], action
 
 
 def test_actions_keep_expressions_out_of_run_scripts() -> None:
