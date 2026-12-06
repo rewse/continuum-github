@@ -120,6 +120,10 @@ class _Draft:
     def to_update(self) -> Update | None:
         if self.reopen and self.state.urgent:
             self.comment(self.urgent_notice)
+        # A comment that announces the urgency, or the end of it, takes the
+        # place of the mention comment that fill_sections would post.
+        if not self.state.urgent or self.urgent_notice in self.comments:
+            self.set(pending_mention=False)
         add = frozenset(self.labels - self.record.labels)
         remove = frozenset(self.record.labels - self.labels)
         # A close or reopen always names its status, so the issue gets the

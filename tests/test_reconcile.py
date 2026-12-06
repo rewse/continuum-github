@@ -1100,3 +1100,60 @@ def test_unknown_pentest_gets_no_site_label() -> None:
 def test_code_vuln_issue_gets_no_site_label() -> None:
     record = _record(1, keys=("k1",), source="code-vuln")
     assert plan_sync([], [record], {}, {}, STATUSES, SITES).updates == ()
+
+
+def test_newly_urgent_issue_drops_the_pending_mention() -> None:
+    record = _record(
+        1, keys=("k1",), labels=("severity:medium",), pending_mention=True
+    )
+    (update,) = plan_sync(
+        [_scan(found=(_det("k1", severity=Severity.HIGH, urgent=True),))],
+        [record],
+        {},
+        {},
+        STATUSES,
+        mention="@octocat",
+    ).updates
+    assert update.comments == (urgent_notice("@octocat"),)
+    assert update.state.pending_mention is False
+
+
+def test_downgraded_issue_drops_the_pending_mention() -> None:
+    record = _record(
+        1,
+        keys=("k1",),
+        labels=("severity:high", "urgent"),
+        severity="HIGH",
+        urgent=True,
+        pending_mention=True,
+    )
+    (update,) = plan_sync(
+        [_scan(found=(_det("k1", severity=Severity.MEDIUM, urgent=False),))],
+        [record],
+        {},
+        {},
+        STATUSES,
+        mention="@octocat",
+    ).updates
+    assert update.comments == ()
+    assert (update.state.urgent, update.state.pending_mention) == (False, False)
+
+
+def test_urgent_issue_keeps_the_pending_mention_without_a_comment() -> None:
+    record = _record(
+        1,
+        keys=("k1",),
+        labels=("severity:high", "urgent"),
+        severity="HIGH",
+        urgent=True,
+        pending_mention=True,
+    )
+    plan = plan_sync(
+        [_scan(found=(_det("k1", severity=Severity.HIGH, urgent=True),))],
+        [record],
+        {},
+        {},
+        STATUSES,
+        mention="@octocat",
+    )
+    assert all(update.state.pending_mention for update in plan.updates)
