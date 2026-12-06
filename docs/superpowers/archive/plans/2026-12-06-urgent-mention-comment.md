@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3、pytest、GitHub composite action（`sync/action.yml`）
 
-**Spec:** `docs/superpowers/specs/2026-12-06-urgent-mention-comment-design.md`
+**Spec:** `docs/superpowers/archive/specs/2026-12-06-urgent-mention-comment-design.md`
 
 ## Global Constraints
 
