@@ -27,6 +27,7 @@ from continuum_github.models import Severity
 from continuum_github.models import TargetScan
 from continuum_github.records import BOT
 from continuum_github.records import Record
+from continuum_github.render import SUMMARY_END
 from continuum_github.report import add_content_security_policy
 from continuum_github.report import build_visual_report
 from continuum_github.report import build_weekly
@@ -37,7 +38,6 @@ from continuum_github.report import set_html_lang
 from continuum_github.report import strip_external_fonts
 from continuum_github.report import unavailable_parts
 from continuum_github.report import weekly_title
-from continuum_github.render import SUMMARY_END
 from continuum_github.state import IssueState
 from continuum_github.statuses import BACKLOG
 from continuum_github.statuses import IN_PROGRESS

@@ -1103,9 +1103,7 @@ def test_code_vuln_issue_gets_no_site_label() -> None:
 
 
 def test_newly_urgent_issue_drops_the_pending_mention() -> None:
-    record = _record(
-        1, keys=("k1",), labels=("severity:medium",), pending_mention=True
-    )
+    record = _record(1, keys=("k1",), labels=("severity:medium",), pending_mention=True)
     (update,) = plan_sync(
         [_scan(found=(_det("k1", severity=Severity.HIGH, urgent=True),))],
         [record],

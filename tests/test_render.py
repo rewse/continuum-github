@@ -11,8 +11,8 @@ from continuum_github.models import Severity
 from continuum_github.models import code_review_key
 from continuum_github.models import code_vuln_key
 from continuum_github.models import pentest_key
-from continuum_github.render import Sections
 from continuum_github.render import SUMMARY_END
+from continuum_github.render import Sections
 from continuum_github.render import escape_text
 from continuum_github.render import extract_section
 from continuum_github.render import fallback_note
@@ -310,9 +310,7 @@ def test_code_review_labels_and_table_show_the_location() -> None:
         "code-review",
         "repo:actions",
     ]
-    body = issue_body(
-        CODE_REVIEW_HIGH, initial_state(CODE_REVIEW_HIGH), None
-    )
+    body = issue_body(CODE_REVIEW_HIGH, initial_state(CODE_REVIEW_HIGH), None)
     assert "| Type | code-review |" in body
     assert "| Location | src/a.py:10-12 |" in body
     assert "| Site |" not in body
