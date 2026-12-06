@@ -105,9 +105,14 @@ def test_unpinned_reusable_calls_flag_tags_and_missing_comments() -> None:
     ]
 
 
-def test_release_pins_reusable_workflow_calls() -> None:
-    text = (WORKFLOWS / "release.yml").read_text()
-    assert _unpinned_reusable_calls(text) == []
+def test_workflows_pin_reusable_workflow_calls() -> None:
+    calls = 0
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        text = path.read_text()
+        jobs = (yaml.safe_load(text).get("jobs") or {}).values()
+        calls += sum(1 for job in jobs if "uses" in job)
+        assert _unpinned_reusable_calls(text) == [], path.name
+    assert calls
 
 
 def test_release_keeps_expressions_out_of_run_scripts() -> None:
