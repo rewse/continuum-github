@@ -9,8 +9,9 @@ import yaml
 
 ROOT = Path(__file__).parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
-PINNED_USE = re.compile(r"^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$")
-USE_LINE = re.compile(r"^\s*(?:- )?uses: \S+@[0-9a-f]{40}  # v\d+\.\d+\.\d+$")
+TAGGED_USE = re.compile(
+    r"^(?P<repo>[\w.-]+/[\w.-]+)(/[\w./-]+)?@(?P<version>v\d+\.\d+\.\d+)$"
+)
 
 
 def _load(name: str) -> dict[Any, Any]:
@@ -58,14 +59,15 @@ def test_release_sets_up_safe_chain_before_building() -> None:
     assert safe_chain < build
 
 
-def test_release_pins_every_action_with_a_version_comment() -> None:
-    for step in _steps("release.yml"):
-        if "uses" in step:
-            assert PINNED_USE.fullmatch(step["uses"]), step["uses"]
-    text = (WORKFLOWS / "release.yml").read_text()
-    for line in text.splitlines():
-        if "uses:" in line:
-            assert USE_LINE.fullmatch(line), line
+def test_release_uses_full_version_tags_locked_in_actions_lock() -> None:
+    lock = yaml.safe_load((WORKFLOWS / "actions.lock").read_text())
+    locked = set(lock["workflows"][".github/workflows/release.yml"])
+    uses = [step["uses"] for step in _steps("release.yml") if "uses" in step]
+    assert uses
+    for use in uses:
+        match = TAGGED_USE.fullmatch(use)
+        assert match, use
+        assert f"{match['repo']}@{match['version']}" in locked, use
 
 
 def test_release_keeps_expressions_out_of_run_scripts() -> None:
