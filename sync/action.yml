@@ -21,7 +21,7 @@ inputs:
     description: Locale, such as ja_JP or en_US, of the text the model writes. Empty uses en_US.
     default: en_US
   mention:
-    description: Mention added to urgent findings, such as a GitHub handle. Empty adds none.
+    description: Mention, such as a GitHub handle, in the comment that announces an urgent finding. Empty adds none.
     default: ""
   report-repository:
     description: Repository, as owner/name, that holds the finding issues. Keep the default; the actions read state only from issues that github-actions[bot] opened in the calling repository, so another repository makes sync file every finding again.
@@ -52,6 +52,7 @@ runs:
       env:
         AGENT_SPACE_ID: ${{ inputs.agent-space-id }}
         AWS_REGION: ${{ inputs.aws-region }}
+        BEDROCK_MODEL_ID: ${{ inputs.bedrock-model-id }}
         GITHUB_TOKEN: ${{ inputs.github-token }}
         MENTION: ${{ inputs.mention }}
         REPORT_REPOSITORY: ${{ inputs.report-repository }}

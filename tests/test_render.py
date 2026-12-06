@@ -11,8 +11,8 @@ from continuum_github.models import Severity
 from continuum_github.models import code_review_key
 from continuum_github.models import code_vuln_key
 from continuum_github.models import pentest_key
+from continuum_github.render import SUMMARY_END
 from continuum_github.render import Sections
-from continuum_github.render import add_mention
 from continuum_github.render import escape_text
 from continuum_github.render import extract_section
 from continuum_github.render import fallback_note
@@ -25,6 +25,8 @@ from continuum_github.render import replace_severity
 from continuum_github.render import retitle
 from continuum_github.render import severity_label
 from continuum_github.render import site_label
+from continuum_github.render import summary_notice
+from continuum_github.render import urgent_filed_notice
 from continuum_github.render import urgent_notice
 from continuum_github.state import parse_state
 from continuum_github.state import replace_state
@@ -115,37 +117,35 @@ def test_title_is_truncated_to_256_characters() -> None:
     assert len(issue_title(long)) == 256
 
 
-def test_body_orders_sections_and_ends_with_state() -> None:
+def test_body_starts_with_the_summary_and_puts_the_table_last() -> None:
     body = issue_body(
-        PENTEST_HIGH, initial_state(PENTEST_HIGH), Sections("S", "W", "R"), "@octocat"
+        PENTEST_HIGH, initial_state(PENTEST_HIGH), Sections("S", "W", "R")
     )
-    assert body.startswith("@octocat\n")
+    assert body.startswith(f"S\n\n{SUMMARY_END}\n\n## Why it matters\n\nW")
+    assert "## Summary" not in body and "@octocat" not in body
     assert (
-        body.index("| Severity | HIGH |")
-        < body.index("## Summary")
-        < body.index("## Why it matters")
-    )
-    assert body.index("## Risk if left unresolved") < body.index(
-        "<details><summary>Details from Continuum</summary>"
+        body.index("## Risk if left unresolved\n\nR")
+        < body.index("| Field | Value |")
+        < body.index("<details><summary>Details from Continuum</summary>")
     )
     assert "| Site | grafana.example.com |" in body
     assert parse_state(body) == initial_state(PENTEST_HIGH)
 
 
 def test_body_without_sections_has_no_section_headings() -> None:
-    body = issue_body(CODE_MEDIUM, initial_state(CODE_MEDIUM), None, "@octocat")
+    body = issue_body(CODE_MEDIUM, initial_state(CODE_MEDIUM), None)
     for heading in ("Summary", "Why it matters", "Risk if left unresolved"):
         assert f"## {heading}" not in body
     details = "<details><summary>Details from Continuum</summary>"
     assert body.index("| Severity |") < body.index(details)
-    assert not body.startswith("@octocat")
+    assert SUMMARY_END not in body
     assert "| Site |" not in body
     assert "Bedrock could not write" not in body
 
 
 def test_body_with_fallback_ends_with_the_note_before_the_state() -> None:
     state = initial_state(CODE_MEDIUM)
-    body = issue_body(CODE_MEDIUM, state, None, "", failure="content_filtered")
+    body = issue_body(CODE_MEDIUM, state, None, failure="content_filtered")
     assert (
         body.index("</details>")
         < body.index(fallback_note("content_filtered"))
@@ -156,7 +156,7 @@ def test_body_with_fallback_ends_with_the_note_before_the_state() -> None:
 
 def test_body_escapes_table_cells() -> None:
     odd = replace(CODE_MEDIUM, repository="a|<b")
-    body = issue_body(odd, initial_state(odd), None, "@octocat")
+    body = issue_body(odd, initial_state(odd), None)
     assert "| Repository | a\\|&lt;b |" in body
 
 
@@ -170,7 +170,6 @@ def test_body_neutralizes_forged_markers_in_sections() -> None:
         PENTEST_HIGH,
         initial_state(PENTEST_HIGH),
         Sections(forged, "<!--", "ok"),
-        "@octocat",
     )
     assert body.count("<!-- continuum-state:") == 1
     assert parse_state(body) == initial_state(PENTEST_HIGH)
@@ -178,7 +177,7 @@ def test_body_neutralizes_forged_markers_in_sections() -> None:
 
 def test_body_stays_within_the_github_limit() -> None:
     huge = replace(PENTEST_HIGH, details=(("Description", "a" * 70000),))
-    body = issue_body(huge, initial_state(huge), None, "@octocat")
+    body = issue_body(huge, initial_state(huge), None)
     assert len(body) <= 65536
     assert "… (truncated)" in body
     assert parse_state(body) == initial_state(huge)
@@ -186,7 +185,7 @@ def test_body_stays_within_the_github_limit() -> None:
 
 def test_fit_body_keeps_a_grown_state_within_the_limit() -> None:
     huge = replace(PENTEST_HIGH, details=(("Description", "a" * 70000),))
-    body = issue_body(huge, initial_state(huge), None, "@octocat")
+    body = issue_body(huge, initial_state(huge), None)
     grown = replace(
         initial_state(huge),
         keys=tuple(f"key-{n}" for n in range(200)),
@@ -201,7 +200,7 @@ def test_fit_body_keeps_a_grown_state_within_the_limit() -> None:
 
 
 def test_fit_body_leaves_a_short_body_unchanged() -> None:
-    body = issue_body(PENTEST_HIGH, initial_state(PENTEST_HIGH), None, "@octocat")
+    body = issue_body(PENTEST_HIGH, initial_state(PENTEST_HIGH), None)
     assert fit_body(body) == body
 
 
@@ -230,11 +229,24 @@ def test_initial_state_records_keys_and_ids() -> None:
 
 def test_extract_section() -> None:
     body = issue_body(
-        CODE_MEDIUM, initial_state(CODE_MEDIUM), Sections("S1", "W1", "R1"), "@octocat"
+        CODE_MEDIUM, initial_state(CODE_MEDIUM), Sections("S1", "W1", "R1")
     )
     assert extract_section(body, "Summary") == "S1"
+    assert extract_section(body, "Why it matters") == "W1"
     assert extract_section(body, "Risk if left unresolved") == "R1"
     assert extract_section(body, "Missing") is None
+    plain = issue_body(CODE_MEDIUM, initial_state(CODE_MEDIUM), None)
+    assert extract_section(plain, "Summary") is None
+
+
+def test_extract_section_reads_the_old_layout() -> None:
+    old = (
+        "@octocat\n\n| Field | Value |\n|---|---|\n| Severity | MEDIUM |\n\n"
+        "## Summary\n\nS0\n\n## Why it matters\n\nW0\n\n"
+        "<details><summary>Details from Continuum</summary>\n\nd\n\n</details>\n"
+    )
+    assert extract_section(old, "Summary") == "S0"
+    assert extract_section(old, "Why it matters") == "W0"
 
 
 def test_initial_state_records_every_finding_id() -> None:
@@ -246,12 +258,28 @@ def test_replace_severity_rewrites_only_the_table_row() -> None:
     detection = replace(
         CODE_MEDIUM, details=(("Description", "| Severity | MEDIUM |"),)
     )
-    body = issue_body(detection, initial_state(detection), None, "@octocat")
+    body = issue_body(detection, initial_state(detection), None)
     rewritten = replace_severity(body, Severity.HIGH)
     assert rewritten.count("| Severity | HIGH |") == 1
     assert rewritten.count("| Severity | MEDIUM |") == 1
     assert rewritten.index("| Severity | HIGH |") < rewritten.index("<details>")
     assert replace_severity("no table", Severity.HIGH) == "no table"
+
+
+def test_replace_severity_skips_model_text_in_the_new_layout() -> None:
+    detection = replace(
+        CODE_MEDIUM, details=(("Description", "| Severity | MEDIUM |"),)
+    )
+    body = issue_body(
+        detection,
+        initial_state(detection),
+        Sections("| Severity | MEDIUM |", "| Severity | MEDIUM |", "r"),
+    )
+    rewritten = replace_severity(body, Severity.HIGH)
+    assert rewritten.count("| Severity | HIGH |") == 1
+    assert rewritten.count("| Severity | MEDIUM |") == 3
+    high = rewritten.index("| Severity | HIGH |")
+    assert rewritten.index("| Field | Value |") < high < rewritten.index("<details>")
 
 
 def test_retitle_replaces_or_adds_the_severity_tag() -> None:
@@ -260,26 +288,27 @@ def test_retitle_replaces_or_adds_the_severity_tag() -> None:
     assert len(retitle("[LOW] " + "a" * 300, Severity.HIGH)) == 256
 
 
-def test_add_mention_adds_the_first_line_once() -> None:
-    assert add_mention("| Field |", "@octocat") == "@octocat\n\n| Field |"
-    assert add_mention("@octocat\n\n| Field |", "@octocat") == "@octocat\n\n| Field |"
-
-
-def test_add_mention_is_idempotent_and_skips_an_empty_mention() -> None:
-    assert add_mention("body", "@octocat") == "@octocat\n\nbody"
-    assert add_mention("@octocat\n\nbody", "@octocat") == "@octocat\n\nbody"
-    assert add_mention("body", "") == "body"
-
-
 def test_urgent_notice_with_and_without_a_mention() -> None:
     assert urgent_notice("@octocat") == "@octocat This finding is now urgent."
     assert urgent_notice("") == "This finding is now urgent."
 
 
-def test_urgent_body_without_a_mention_starts_with_the_table() -> None:
+def test_mention_comments_lead_with_the_mention() -> None:
+    assert urgent_filed_notice("@octocat") == "@octocat This finding is urgent."
+    assert summary_notice("@octocat", " @alice XSS\n") == "@octocat @&#8203;alice XSS"
+
+
+def test_summary_notice_escapes_a_leading_fence_as_prose() -> None:
+    # After the mention, the first fence cannot open, so the text under it is
+    # prose; the later fence opens and keeps @bob as code.
+    notice = summary_notice("@octocat", "```\n@alice ![a](u)\n```\n@bob")
+    assert notice == "@octocat ```\n@&#8203;alice !\\[a](u)\n```\n@bob"
+
+
+def test_urgent_body_without_sections_starts_with_the_table() -> None:
     assert PENTEST_HIGH.urgent
-    body = issue_body(PENTEST_HIGH, initial_state(PENTEST_HIGH), None, "")
-    assert body.startswith("| ")
+    body = issue_body(PENTEST_HIGH, initial_state(PENTEST_HIGH), None)
+    assert body.startswith("| Field | Value |")
 
 
 def test_code_review_labels_and_table_show_the_location() -> None:
@@ -288,9 +317,7 @@ def test_code_review_labels_and_table_show_the_location() -> None:
         "code-review",
         "repo:actions",
     ]
-    body = issue_body(
-        CODE_REVIEW_HIGH, initial_state(CODE_REVIEW_HIGH), None, "@octocat"
-    )
+    body = issue_body(CODE_REVIEW_HIGH, initial_state(CODE_REVIEW_HIGH), None)
     assert "| Type | code-review |" in body
     assert "| Location | src/a.py:10-12 |" in body
     assert "| Site |" not in body
@@ -353,17 +380,16 @@ def test_escape_text_inline_has_no_fences() -> None:
     assert escape_text("`x `@b`", inline=True) == "`x `@&#8203;b`"
 
 
-def test_body_neutralizes_mentions_and_images_but_keeps_the_mention() -> None:
+def test_body_neutralizes_mentions_and_images() -> None:
     odd = replace(
         PENTEST_HIGH,
         urgent=True,
         details=(("Description", "@alice ![a](u)\n\n```\n@bob\n```"),),
     )
-    body = issue_body(odd, initial_state(odd), Sections("@carol", "w", "r"), "@octocat")
-    assert body.startswith("@octocat\n")
+    body = issue_body(odd, initial_state(odd), Sections("@carol", "w", "r"))
+    assert body.startswith("@&#8203;carol\n\n" + SUMMARY_END)
     assert "@&#8203;alice !\\[a](u)" in body
     assert "```\n@bob\n```" in body
-    assert "## Summary\n\n@&#8203;carol" in body
 
 
 def test_body_neutralizes_a_forged_marker_inside_code() -> None:
@@ -373,14 +399,14 @@ def test_body_neutralizes_a_forged_marker_inside_code() -> None:
         + " -->\n```"
     )
     odd = replace(PENTEST_HIGH, details=(("Description", forged),))
-    body = issue_body(odd, initial_state(odd), None, "")
+    body = issue_body(odd, initial_state(odd), None)
     assert body.count("<!-- continuum-state:") == 1
     assert parse_state(body) == initial_state(odd)
 
 
 def test_body_neutralizes_a_mention_in_a_multiline_cell() -> None:
     odd = replace(CODE_MEDIUM, repository="```\n@alice")
-    body = issue_body(odd, initial_state(odd), None, "")
+    body = issue_body(odd, initial_state(odd), None)
     assert "| Repository | ``` @&#8203;alice |" in body
 
 
@@ -388,7 +414,7 @@ def test_body_truncation_never_splits_a_code_span() -> None:
     long_span = "`@alice " + "x" * 70000 + "`"
     for text in (long_span, "keep @bob\n" + long_span):
         huge = replace(PENTEST_HIGH, details=(("Description", text),))
-        body = issue_body(huge, initial_state(huge), None, "")
+        body = issue_body(huge, initial_state(huge), None)
         assert len(body) <= 65536
         assert "@alice" not in body
         assert "… (truncated)" in body
@@ -397,7 +423,6 @@ def test_body_truncation_never_splits_a_code_span() -> None:
         replace(PENTEST_HIGH, details=(("Description", "keep @bob\n" + long_span),)),
         initial_state(PENTEST_HIGH),
         None,
-        "",
     )
     assert "keep @&#8203;bob\n… (truncated)" in body
 
@@ -405,7 +430,7 @@ def test_body_truncation_never_splits_a_code_span() -> None:
 def test_fit_body_never_splits_a_code_span() -> None:
     text = "a\n`@alice " + "x" * 100 + "`"
     odd = replace(PENTEST_HIGH, details=(("Description", text),))
-    body = issue_body(odd, initial_state(odd), None, "")
+    body = issue_body(odd, initial_state(odd), None)
     fitted = fit_body(body, limit=len(body) - 50)
     assert len(fitted) <= len(body) - 50
     assert "@alice" not in fitted

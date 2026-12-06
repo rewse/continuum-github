@@ -107,6 +107,7 @@ def _sync(settings: Settings, targets: Targets) -> SyncCounts:
             code_review,
             settings.mention,
             statuses,
+            writes_sections=settings.bedrock_model_id is not None,
         )
     return dataclasses.replace(
         counts, started=started, failed=counts.failed + start_failed

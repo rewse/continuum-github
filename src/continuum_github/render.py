@@ -37,7 +37,12 @@ _MAX_TITLE = 256
 _TRUNCATED = "… (truncated)"
 _DETAILS_OPEN = "<details><summary>Details from Continuum</summary>"
 _DETAILS_CLOSE = "</details>"
-_SECTION_HEADINGS = ("Summary", "Why it matters", "Risk if left unresolved")
+# Ends the summary that leads the body. Model text cannot forge it, because
+# escape_text escapes "<".
+SUMMARY_END = "<!-- continuum-summary-end -->"
+_SUMMARY = "Summary"
+_SECTION_HEADINGS = ("Why it matters", "Risk if left unresolved")
+_TABLE_HEADER = "| Field | Value |"
 _TITLE_TAG_RE = re.compile(r"\A\[[A-Z]+\] ")
 _SEVERITY_ROW_RE = re.compile(r"^\| Severity \| [^|\n]* \|$", re.MULTILINE)
 _FENCE_RE = re.compile(r"(`{3,}|~{3,})(.*)")
@@ -119,12 +124,23 @@ def retitle(title: str, severity: Severity) -> str:
 
 
 def replace_severity(body: str, severity: Severity) -> str:
-    """Returns body with the value of its first Severity table row replaced.
+    """Returns body with the value of the metadata table's Severity row replaced.
 
-    The metadata table precedes the sections and details, so the first row
-    is the table's own. Returns body unchanged when it has no such row.
+    A body that starts with a summary ends it with SUMMARY_END and puts the
+    table after the model's sections, right before the details, so the
+    table's row is the last one before the details. In other bodies the
+    table precedes the sections and details, so its row is the first one.
+    Returns body unchanged when it has no such row.
     """
-    return _SEVERITY_ROW_RE.sub(f"| Severity | {severity} |", body, count=1)
+    row = f"| Severity | {severity} |"
+    if SUMMARY_END not in body:
+        return _SEVERITY_ROW_RE.sub(row, body, count=1)
+    end = body.find(_DETAILS_OPEN)
+    matches = list(_SEVERITY_ROW_RE.finditer(body, 0, len(body) if end < 0 else end))
+    if not matches:
+        return body
+    last = matches[-1]
+    return body[: last.start()] + row + body[last.end() :]
 
 
 def urgent_notice(mention: str) -> str:
@@ -132,14 +148,19 @@ def urgent_notice(mention: str) -> str:
     return " ".join(filter(None, (mention, "This finding is now urgent.")))
 
 
-def add_mention(body: str, mention: str) -> str:
-    """Returns body with mention as its first line, once.
+def urgent_filed_notice(mention: str) -> str:
+    """Returns the comment that mentions an urgent issue filed without a summary."""
+    return f"{mention} This finding is urgent."
 
-    An empty mention leaves body unchanged.
+
+def summary_notice(mention: str, summary: str) -> str:
+    """Returns the comment that mentions an urgent issue with its summary.
+
+    The summary follows mention on the first line, where a fence cannot
+    open, so it is escaped after a leading space, which escape_text also
+    keeps from opening a fence.
     """
-    if not mention or body.startswith(f"{mention}\n"):
-        return body
-    return f"{mention}\n\n{body}"
+    return mention + escape_text(" " + summary.strip())
 
 
 def initial_state(detection: Detection) -> IssueState:
@@ -287,41 +308,42 @@ def _table(detection: Detection) -> str:
         ("Detected", detection.detected_at.isoformat()),
         ("Continuum ID", detection.external_id),
     ]
-    lines = ["| Field | Value |", "|---|---|"]
+    lines = [_TABLE_HEADER, "|---|---|"]
     lines += [f"| {name} | {_cell(value)} |" for name, value in rows]
     return "\n".join(lines)
 
 
 def _sections(sections: Sections) -> str:
-    texts = (sections.summary, sections.why, sections.risk)
-    return "\n\n".join(
+    parts = [escape_text(sections.summary.strip()), SUMMARY_END]
+    parts += [
         f"## {heading}\n\n{escape_text(text.strip())}"
-        for heading, text in zip(_SECTION_HEADINGS, texts, strict=True)
-    )
+        for heading, text in zip(
+            _SECTION_HEADINGS, (sections.why, sections.risk), strict=True
+        )
+    ]
+    return "\n\n".join(parts)
 
 
 def issue_body(
     detection: Detection,
     state: IssueState,
     sections: Sections | None,
-    mention: str,
     failure: str | None = None,
 ) -> str:
     """Returns the issue body, within GitHub's 65,536-character limit.
 
-    Without sections the body has no section headings. failure, the reason
-    the model could not write them, puts fallback_note(failure) after the
-    details.
-    An urgent detection puts mention on the first line unless it is empty.
+    With sections the body starts with the summary, without a heading, and
+    SUMMARY_END, followed by the other sections, the metadata table, and
+    the details; without sections it starts with the table. failure, the
+    reason the model could not write them, puts fallback_note(failure)
+    after the details.
     The details text is cut from the end when the body would be too long,
     so the state marker at the end always survives.
     """
     head = []
-    if detection.urgent and mention:
-        head.append(mention)
-    head.append(_table(detection))
     if sections is not None:
         head.append(_sections(sections))
+    head.append(_table(detection))
     head.append(_DETAILS_OPEN)
     prefix = "\n\n".join(head) + "\n\n"
     inner = "\n\n".join(
@@ -378,15 +400,24 @@ def fit_body(body: str, limit: int = _MAX_BODY) -> str:
 
 
 def extract_section(body: str, heading: str) -> str | None:
-    """Returns the text under "## <heading>" up to the next heading or details block.
+    """Returns the text of the section with heading, or None when it is absent.
 
-    Returns None when the heading is absent.
+    The summary of a body that leads with it is the text before
+    SUMMARY_END. Any other section, including the summary of a body that
+    has a "## Summary" heading, is the text under "## <heading>" up to the
+    next heading, the metadata table, or the details block.
     """
+    if heading == _SUMMARY and SUMMARY_END in body:
+        return body[: body.index(SUMMARY_END)].strip()
     match = re.search(rf"^## {re.escape(heading)}[ \t]*$", body, re.MULTILINE)
     if match is None:
         return None
     rest = body[match.end() :]
-    end = re.search(rf"^## |{re.escape(_DETAILS_OPEN)}", rest, re.MULTILINE)
+    end = re.search(
+        rf"^## |^{re.escape(_TABLE_HEADER)}$|{re.escape(_DETAILS_OPEN)}",
+        rest,
+        re.MULTILINE,
+    )
     if end is not None:
         rest = rest[: end.start()]
     return rest.strip()

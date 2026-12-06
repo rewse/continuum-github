@@ -31,7 +31,6 @@ from continuum_github.reconcile import Update
 from continuum_github.reconcile import plan_sync
 from continuum_github.records import Record
 from continuum_github.records import records_from_issues
-from continuum_github.render import add_mention
 from continuum_github.render import fallback_note
 from continuum_github.render import fit_body
 from continuum_github.render import initial_state
@@ -40,6 +39,8 @@ from continuum_github.render import issue_labels
 from continuum_github.render import issue_title
 from continuum_github.render import replace_severity
 from continuum_github.render import retitle
+from continuum_github.render import summary_notice
+from continuum_github.render import urgent_filed_notice
 from continuum_github.state import IssueState
 from continuum_github.state import replace_state
 from continuum_github.statuses import BACKLOG
@@ -338,17 +339,14 @@ class _Applied:
     revalidated: bool
 
 
-def _body(record: Record, state: IssueState, mention: str) -> str:
+def _body(record: Record, state: IssueState) -> str:
     """Returns the record's body brought up to date with state.
 
-    A changed severity rewrites the metadata table, and an issue that has
-    become urgent gets mention as its first line.
+    A changed severity rewrites the metadata table.
     """
     body = record.body
     if state.severity != record.state.severity:
         body = replace_severity(body, Severity.parse(state.severity))
-    if state.urgent and not record.state.urgent:
-        body = add_mention(body, mention)
     return replace_state(body, state)
 
 
@@ -357,7 +355,6 @@ def _apply(
     pentest: PentestLike,
     record: Record,
     update: Update,
-    mention: str,
 ) -> _Applied:
     """Applies one update and reports what it did.
 
@@ -383,7 +380,7 @@ def _apply(
             revalidated = True
     fields: dict[str, Any] = {}
     if state != record.state:
-        fields["body"] = fit_body(_body(record, state, mention))
+        fields["body"] = fit_body(_body(record, state))
     if state.severity != record.state.severity:
         fields["title"] = retitle(record.title, Severity.parse(state.severity))
     if update.add_labels or update.remove_labels:
@@ -416,7 +413,15 @@ def _create(
     code_review: CodeReviewLike,
     candidate: Detection,
     mention: str,
+    writes_sections: bool,
 ) -> None:
+    """Files the issue for candidate and has its mention posted.
+
+    An urgent issue gets a comment with mention unless mention is empty,
+    and is filed with pending_mention until the comment is posted. When
+    writes_sections, fill_sections posts it with the summary; otherwise it
+    is posted at once, and a later sync posts it when this comment fails.
+    """
     full = full_detection(
         targets,
         pentest,
@@ -433,12 +438,18 @@ def _create(
         if full is None
         else dataclasses.replace(full, extra_finding_ids=candidate.extra_finding_ids)
     )
-    github.create_issue(
+    notify = detection.urgent and bool(mention)
+    state = dataclasses.replace(initial_state(detection), pending_mention=notify)
+    number, _ = github.create_issue(
         issue_title(detection),
-        fit_body(issue_body(detection, initial_state(detection), None, mention)),
+        fit_body(issue_body(detection, state, None)),
         issue_labels(detection),
         status=BACKLOG,
     )
+    if notify and not writes_sections:
+        github.comment(number, urgent_filed_notice(mention))
+        state = dataclasses.replace(state, pending_mention=False)
+        github.update_issue(number, body=fit_body(issue_body(detection, state, None)))
 
 
 def run_sync(
@@ -449,11 +460,13 @@ def run_sync(
     code_review: CodeReviewLike,
     mention: str = "",
     statuses: StatusMap | None = None,
+    writes_sections: bool = False,
 ) -> SyncCounts:
     """Brings the finding issues in line with the latest scans.
 
-    mention leads the body of an urgent issue and the comment on an issue
-    that becomes urgent; an empty mention leaves both out. statuses is the
+    mention leads the comment on an urgent issue; an empty mention leaves it
+    out. writes_sections says that fill_sections runs after sync, so the
+    comment on a new urgent issue waits for its summary. statuses is the
     repository's status map when the caller has already read it; without
     one, the run reads it before anything else.
 
@@ -515,13 +528,21 @@ def run_sync(
         statuses,
         {site.pentest: site.domain for site in targets.sites},
         mention,
+        writes_sections,
     )
 
     created = 0
     for candidate in plan.creations:
         try:
             _create(
-                targets, github, pentest, code_vuln, code_review, candidate, mention
+                targets,
+                github,
+                pentest,
+                code_vuln,
+                code_review,
+                candidate,
+                mention,
+                writes_sections,
             )
         except _ISOLATED:
             failed += 1
@@ -538,7 +559,7 @@ def run_sync(
         update = None if record.number in unmigrated else updated.get(record.number)
         if update is not None:
             try:
-                result = _apply(github, pentest, record, update, mention)
+                result = _apply(github, pentest, record, update)
             except _ISOLATED:
                 failed += 1
             else:
@@ -573,11 +594,13 @@ def fill_sections(
     """Has the model write the summary sections of open issues that lack them.
 
     The sections are written in the language of the locale language.
-    The rewritten body of an urgent issue starts with mention unless it is
-    empty. Issues whose detection cannot be read are left for a later run.
+    Issues whose detection cannot be read are left for a later run.
     An issue for which the model gives no valid answer gets fallback_note
     with the reason, rewritten only when the reason changes, and is retried
-    by a later run. Returns the number of issues filled.
+    by a later run. An urgent issue with pending_mention gets a comment
+    with mention and its summary, or with urgent_filed_notice when the
+    model gives no answer, once; an empty mention clears pending_mention
+    without a comment. Returns the number of issues filled.
     """
     filled = 0
     for record in records_from_issues(github.issues()):
@@ -599,23 +622,31 @@ def fill_sections(
         if detection is None:
             continue
         sections = finding_sections(model, detection, language)
+        pending = state.pending_mention
+        notify = pending and state.urgent and bool(mention)
+        state = dataclasses.replace(state, pending_mention=False)
+        # The comment goes before the body that clears pending_mention: if the
+        # body fails, a later run comments again, while the other order would
+        # leave the issue without any notification when the comment fails.
         if isinstance(sections, Failure):
-            # Writes the note again only when its reason changes; a later run
-            # retries the sections.
-            if fallback_note(sections.reason) not in record.body:
+            if notify:
+                github.comment(record.number, urgent_filed_notice(mention))
+            # Writes the note again only when its reason changes or
+            # pending_mention is cleared; a later run retries the sections.
+            if pending or fallback_note(sections.reason) not in record.body:
                 github.update_issue(
                     record.number,
                     body=fit_body(
-                        issue_body(
-                            detection, state, None, mention, failure=sections.reason
-                        )
+                        issue_body(detection, state, None, failure=sections.reason)
                     ),
                 )
             continue
+        if notify:
+            github.comment(record.number, summary_notice(mention, sections.summary))
         state = dataclasses.replace(state, sections=True)
         github.update_issue(
             record.number,
-            body=fit_body(issue_body(detection, state, sections, mention)),
+            body=fit_body(issue_body(detection, state, sections)),
         )
         filled += 1
     return filled

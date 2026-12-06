@@ -21,6 +21,7 @@ from continuum_github.models import CompletedScan
 from continuum_github.models import Detection
 from continuum_github.models import Severity
 from continuum_github.models import TargetScan
+from continuum_github.state import parse_state
 from continuum_github.statuses import StatusNotApplied
 from continuum_github.statuses import StatusUnavailable
 from continuum_github.sync import SyncCounts
@@ -135,7 +136,7 @@ def test_sync_merges_the_code_review_starts(
     assert code_review.start_calls[0][0] == ["actions"]
 
 
-def test_sync_puts_the_configured_mention_on_an_urgent_issue(monkeypatch) -> None:
+def _sync_urgent(monkeypatch, extra: dict[str, str]) -> FakeGitHub:
     candidate = Detection(
         source="pentest",
         target="weekly-x",
@@ -177,6 +178,7 @@ def test_sync_puts_the_configured_mention_on_an_urgent_issue(monkeypatch) -> Non
             "GITHUB_TOKEN": "t",
             "MENTION": "@octocat",
             "REPORT_REPOSITORY": "o/r",
+            **extra,
         }
     )
     targets = Targets(
@@ -185,8 +187,23 @@ def test_sync_puts_the_configured_mention_on_an_urgent_issue(monkeypatch) -> Non
         (Site("x.example.com", "weekly-x", "actions"),),
     )
     cli._sync(settings, targets)
+    return github
+
+
+def test_sync_defers_the_mention_when_bedrock_is_on(monkeypatch) -> None:
+    github = _sync_urgent(monkeypatch, {"BEDROCK_MODEL_ID": "m1"})
     ((_, body, _),) = github.created
-    assert body.startswith("@octocat\n\n| Field | Value |")
+    assert "@octocat" not in body
+    state = parse_state(body)
+    assert state is not None and state.pending_mention is True
+    assert github.comments == []
+
+
+def test_sync_comments_the_mention_when_bedrock_is_off(monkeypatch) -> None:
+    github = _sync_urgent(monkeypatch, {})
+    ((_, body, _),) = github.created
+    assert "@octocat" not in body
+    assert github.comments == [(1, "@octocat This finding is urgent.")]
 
 
 @pytest.mark.parametrize(

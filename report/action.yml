@@ -21,7 +21,7 @@ inputs:
     description: Locale, such as ja_JP or en_US, of the text the model writes. Empty uses en_US.
     default: en_US
   mention:
-    description: Mention added to urgent findings, such as a GitHub handle. Empty adds none.
+    description: Mention, such as a GitHub handle, in the comment that announces an urgent finding. Empty adds none.
     default: ""
   pentest-max-age-days:
     description: Days since a pentest last completed after which the report names it as a scan that did not complete. Set it a day or two longer than the interval of the pentest schedules.
