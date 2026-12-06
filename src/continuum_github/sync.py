@@ -31,7 +31,6 @@ from continuum_github.reconcile import Update
 from continuum_github.reconcile import plan_sync
 from continuum_github.records import Record
 from continuum_github.records import records_from_issues
-from continuum_github.render import add_mention
 from continuum_github.render import fallback_note
 from continuum_github.render import fit_body
 from continuum_github.render import initial_state
@@ -338,17 +337,14 @@ class _Applied:
     revalidated: bool
 
 
-def _body(record: Record, state: IssueState, mention: str) -> str:
+def _body(record: Record, state: IssueState) -> str:
     """Returns the record's body brought up to date with state.
 
-    A changed severity rewrites the metadata table, and an issue that has
-    become urgent gets mention as its first line.
+    A changed severity rewrites the metadata table.
     """
     body = record.body
     if state.severity != record.state.severity:
         body = replace_severity(body, Severity.parse(state.severity))
-    if state.urgent and not record.state.urgent:
-        body = add_mention(body, mention)
     return replace_state(body, state)
 
 
@@ -357,7 +353,6 @@ def _apply(
     pentest: PentestLike,
     record: Record,
     update: Update,
-    mention: str,
 ) -> _Applied:
     """Applies one update and reports what it did.
 
@@ -383,7 +378,7 @@ def _apply(
             revalidated = True
     fields: dict[str, Any] = {}
     if state != record.state:
-        fields["body"] = fit_body(_body(record, state, mention))
+        fields["body"] = fit_body(_body(record, state))
     if state.severity != record.state.severity:
         fields["title"] = retitle(record.title, Severity.parse(state.severity))
     if update.add_labels or update.remove_labels:
@@ -435,7 +430,7 @@ def _create(
     )
     github.create_issue(
         issue_title(detection),
-        fit_body(issue_body(detection, initial_state(detection), None, mention)),
+        fit_body(issue_body(detection, initial_state(detection), None)),
         issue_labels(detection),
         status=BACKLOG,
     )
@@ -452,8 +447,8 @@ def run_sync(
 ) -> SyncCounts:
     """Brings the finding issues in line with the latest scans.
 
-    mention leads the body of an urgent issue and the comment on an issue
-    that becomes urgent; an empty mention leaves both out. statuses is the
+    mention leads the comment on an issue that becomes urgent; an empty
+    mention leaves it out. statuses is the
     repository's status map when the caller has already read it; without
     one, the run reads it before anything else.
 
@@ -538,7 +533,7 @@ def run_sync(
         update = None if record.number in unmigrated else updated.get(record.number)
         if update is not None:
             try:
-                result = _apply(github, pentest, record, update, mention)
+                result = _apply(github, pentest, record, update)
             except _ISOLATED:
                 failed += 1
             else:
@@ -573,8 +568,7 @@ def fill_sections(
     """Has the model write the summary sections of open issues that lack them.
 
     The sections are written in the language of the locale language.
-    The rewritten body of an urgent issue starts with mention unless it is
-    empty. Issues whose detection cannot be read are left for a later run.
+    Issues whose detection cannot be read are left for a later run.
     An issue for which the model gives no valid answer gets fallback_note
     with the reason, rewritten only when the reason changes, and is retried
     by a later run. Returns the number of issues filled.
@@ -606,16 +600,14 @@ def fill_sections(
                 github.update_issue(
                     record.number,
                     body=fit_body(
-                        issue_body(
-                            detection, state, None, mention, failure=sections.reason
-                        )
+                        issue_body(detection, state, None, failure=sections.reason)
                     ),
                 )
             continue
         state = dataclasses.replace(state, sections=True)
         github.update_issue(
             record.number,
-            body=fit_body(issue_body(detection, state, sections, mention)),
+            body=fit_body(issue_body(detection, state, sections)),
         )
         filled += 1
     return filled

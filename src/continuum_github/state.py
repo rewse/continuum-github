@@ -34,6 +34,9 @@ class IssueState:
     keep_open: bool = False
     # The status an issue had before sync moved it to In review.
     pending_from: str | None = None
+    # An urgent issue filed before its sections, whose mention comment is
+    # not yet posted.
+    pending_mention: bool = False
 
 
 def render_state(state: IssueState) -> str:
@@ -70,6 +73,7 @@ _OPTIONAL_CHECKS = {
     "merged_into": _optional_int,
     "misses": _is_int,
     "pending_from": _optional_str,
+    "pending_mention": lambda value: isinstance(value, bool),
     "pentest_id": _optional_str,
     "revalidation_done": lambda value: isinstance(value, bool),
     "revalidation_job": _optional_str,

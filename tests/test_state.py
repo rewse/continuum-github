@@ -35,6 +35,7 @@ def test_full_state_round_trips() -> None:
         sections=True,
         keep_open=True,
         pending_from="In progress",
+        pending_mention=True,
     )
     assert parse_state(render_state(state)) == state
 
@@ -67,6 +68,7 @@ def test_mistyped_fields_are_rejected() -> None:
         good + ',"keep_open":1',
         good + ',"pending_from":1',
         good + ',"pending_from":["Backlog"]',
+        good + ',"pending_mention":1',
     ):
         assert parse_state("<!-- continuum-state: {" + bad + "} -->") is None, bad
     assert parse_state("<!-- continuum-state: [] -->") is None
@@ -115,3 +117,9 @@ def test_marker_without_pending_from_reads_as_none() -> None:
     assert state is not None and state.pending_from is None
     nulled = parse_state("<!-- continuum-state: {" + good + ',"pending_from":null} -->')
     assert nulled is not None and nulled.pending_from is None
+
+
+def test_marker_without_pending_mention_reads_as_false() -> None:
+    good = '"source":"pentest","target":"t","keys":["k"],"finding_ids":["f"]'
+    state = parse_state("<!-- continuum-state: {" + good + "} -->")
+    assert state is not None and state.pending_mention is False

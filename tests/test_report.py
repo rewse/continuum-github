@@ -37,6 +37,7 @@ from continuum_github.report import set_html_lang
 from continuum_github.report import strip_external_fonts
 from continuum_github.report import unavailable_parts
 from continuum_github.report import weekly_title
+from continuum_github.render import SUMMARY_END
 from continuum_github.state import IssueState
 from continuum_github.statuses import BACKLOG
 from continuum_github.statuses import IN_PROGRESS
@@ -512,6 +513,16 @@ def test_titles_and_summaries_keep_mentions_and_images_inert() -> None:
 def test_open_item_reads_the_summary_section() -> None:
     record = _rec(
         1, "severity:high", body="## Summary\n\nXSS in q.\n\n## Why it matters\n\nw"
+    )
+    (item,) = build_weekly([record], [], NOW).open_items
+    assert item.summary == "XSS in q."
+
+
+def test_open_item_reads_the_summary_of_the_new_layout() -> None:
+    record = _rec(
+        1,
+        "severity:high",
+        body=f"XSS in q.\n\n{SUMMARY_END}\n\n## Why it matters\n\nw",
     )
     (item,) = build_weekly([record], [], NOW).open_items
     assert item.summary == "XSS in q."

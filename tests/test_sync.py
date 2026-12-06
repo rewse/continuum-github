@@ -26,6 +26,7 @@ from continuum_github.models import TargetScan
 from continuum_github.render import CLOSED_ABSENT
 from continuum_github.render import REOPENED
 from continuum_github.render import REVALIDATED_FIXED
+from continuum_github.render import SUMMARY_END
 from continuum_github.render import fallback_note
 from continuum_github.render import issue_body
 from continuum_github.state import IssueState
@@ -174,7 +175,7 @@ def test_updated_body_of_a_near_limit_issue_stays_within_the_limit() -> None:
     # the limit.
     huge = replace(_det("k1"), details=(("Description", "a\n" * 35000),))
     item = _issue_item(2, keys=("k1",), open=False, state_reason="completed")
-    item["body"] = issue_body(huge, _state(item["body"]), None, "@octocat")
+    item["body"] = issue_body(huge, _state(item["body"]), None)
     assert len(item["body"]) >= 65535
     github = FakeGitHub(issues=[item])
     pentest = FakePentest(scans={}, revalidation_job="rv9")
@@ -344,7 +345,7 @@ def test_severity_change_rewrites_the_table_and_the_title() -> None:
     detection = replace(_det("k1"), severity=Severity.HIGH)
     item = _issue_item(1, keys=("k1",), labels=("severity:medium",))
     item["title"] = "[MEDIUM] finding"
-    item["body"] = issue_body(_det("k1"), _state(item["body"]), None, "@octocat")
+    item["body"] = issue_body(_det("k1"), _state(item["body"]), None)
     github = FakeGitHub(issues=[item])
     pentest = FakePentest(scans={"weekly-x": _scan(found=(detection,))})
     run_sync(
@@ -357,10 +358,10 @@ def test_severity_change_rewrites_the_table_and_the_title() -> None:
     assert _state(body).severity == "HIGH"
 
 
-def test_newly_urgent_issue_gets_the_mention_once() -> None:
+def test_newly_urgent_issue_gets_a_comment_and_no_body_mention() -> None:
     detection = replace(_det("k1"), severity=Severity.CRITICAL, urgent=True)
     item = _issue_item(1, keys=("k1",), labels=("severity:medium",))
-    item["body"] = issue_body(_det("k1"), _state(item["body"]), None, "@octocat")
+    item["body"] = issue_body(_det("k1"), _state(item["body"]), None)
     github = FakeGitHub(issues=[item])
     run_sync(
         TARGETS,
@@ -371,8 +372,9 @@ def test_newly_urgent_issue_gets_the_mention_once() -> None:
         mention="@octocat",
     )
     body = github.bodies[1]
-    assert body.startswith("@octocat\n\n| Field | Value |")
-    assert body.count("@octocat") == 1
+    assert body.startswith("| Field | Value |")
+    assert "@octocat" not in body
+    assert github.comments == [(1, "@octocat This finding is now urgent.")]
     assert github.titles == {1: "[CRITICAL] t"}
 
 
@@ -735,7 +737,7 @@ def test_fill_sections_updates_only_unfilled_open_issues() -> None:
     )
     assert list(github.bodies) == [1]
     assert _state(github.bodies[1]).sections is True
-    assert "## Summary\n\nS" in github.bodies[1]
+    assert github.bodies[1].startswith(f"S\n\n{SUMMARY_END}")
 
 
 def test_fill_sections_keeps_the_recorded_state() -> None:
@@ -790,7 +792,7 @@ def test_fill_sections_leaves_an_already_marked_issue_alone() -> None:
         pentest_id="pt-1",
     )
     item = _issue_item(1, keys=("k1",))
-    item["body"] = issue_body(detection, state, None, "", failure="content_filtered")
+    item["body"] = issue_body(detection, state, None, failure="content_filtered")
     github = FakeGitHub(issues=[item])
     pentest = FakePentest(scans={}, detections={"f1": detection})
     assert (
@@ -824,7 +826,7 @@ def test_fill_sections_rewrites_the_old_fallback_note_once() -> None:
         pentest_id="pt-1",
     )
     item = _issue_item(1, keys=("k1",))
-    body = issue_body(detection, state, None, "", failure="content_filtered")
+    body = issue_body(detection, state, None, failure="content_filtered")
     item["body"] = body.replace(fallback_note("content_filtered"), OLD_NOTE)
     github = FakeGitHub(issues=[item])
     pentest = FakePentest(scans={}, detections={"f1": detection})
@@ -854,7 +856,7 @@ def test_fill_sections_rewrites_the_note_only_when_the_reason_changes() -> None:
         pentest_id="pt-1",
     )
     item = _issue_item(1, keys=("k1",))
-    item["body"] = issue_body(detection, state, None, "", failure="content_filtered")
+    item["body"] = issue_body(detection, state, None, failure="content_filtered")
     pentest = FakePentest(scans={}, detections={"f1": detection})
     same = FakeGitHub(issues=[item])
     fill_sections(
@@ -889,7 +891,7 @@ def test_fill_sections_adds_headings_to_a_body_without_them() -> None:
         pentest_id="pt-1",
     )
     item = _issue_item(1, keys=("k1",))
-    item["body"] = issue_body(detection, state, None, "", failure="content_filtered")
+    item["body"] = issue_body(detection, state, None, failure="content_filtered")
     github = FakeGitHub(issues=[item])
     pentest = FakePentest(scans={}, detections={"f1": detection})
     model = FakeModel('{"summary": "S", "why": "W", "risk": "R"}')
@@ -897,7 +899,7 @@ def test_fill_sections_adds_headings_to_a_body_without_them() -> None:
         fill_sections(TARGETS, github, pentest, FakeCodeVuln(), FakeCodeReview(), model)
         == 1
     )
-    assert "## Summary\n\nS" in github.bodies[1]
+    assert github.bodies[1].startswith(f"S\n\n{SUMMARY_END}")
     assert "Bedrock could not write" not in github.bodies[1]
 
 
@@ -965,7 +967,7 @@ def test_planning_reads_the_migrated_labels_and_status() -> None:
         status=BACKLOG,
     )
     item["title"] = "[MEDIUM] finding"
-    item["body"] = issue_body(_det("k1"), _state(item["body"]), None, "")
+    item["body"] = issue_body(_det("k1"), _state(item["body"]), None)
     github = FakeGitHub(issues=[item])
     pentest = FakePentest(scans={"weekly-x": _scan(found=(detection,))})
     counts = run_sync(TARGETS, github, pentest, FakeCodeVuln(), FakeCodeReview())
