@@ -12,6 +12,24 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 TAGGED_USE = re.compile(
     r"^(?P<repo>[\w.-]+/[\w.-]+)(/[\w./-]+)?@(?P<version>v\d+\.\d+\.\d+)$"
 )
+SHA_USE_LINE = re.compile(r"^\s*uses: \S+@[0-9a-f]{40}  # v\d+\.\d+\.\d+$")
+
+
+def _unpinned_reusable_calls(text: str) -> list[str]:
+    """Return reusable workflow calls not pinned to a SHA and `# vX.Y.Z`.
+
+    The lockfile does not cover `jobs.<id>.uses`, so these keep SHA pins.
+    """
+    lines = text.splitlines()
+    unpinned = []
+    for job in (yaml.safe_load(text).get("jobs") or {}).values():
+        use = job.get("uses")
+        if use is None:
+            continue
+        matching = [line for line in lines if line.strip().startswith(f"uses: {use}")]
+        if not all(SHA_USE_LINE.fullmatch(line) for line in matching):
+            unpinned.append(use)
+    return unpinned
 
 
 def _load(name: str) -> dict[Any, Any]:
@@ -68,6 +86,28 @@ def test_release_uses_full_version_tags_locked_in_actions_lock() -> None:
         match = TAGGED_USE.fullmatch(use)
         assert match, use
         assert f"{match['repo']}@{match['version']}" in locked, use
+
+
+def test_unpinned_reusable_calls_flag_tags_and_missing_comments() -> None:
+    sha = "a" * 40
+    text = (
+        "jobs:\n"
+        "  tagged:\n"
+        "    uses: octo-org/repo/.github/workflows/a.yml@v1.0.0\n"
+        "  bare:\n"
+        f"    uses: octo-org/repo/.github/workflows/b.yml@{sha}\n"
+        "  pinned:\n"
+        f"    uses: octo-org/repo/.github/workflows/c.yml@{sha}  # v1.0.0\n"
+    )
+    assert _unpinned_reusable_calls(text) == [
+        "octo-org/repo/.github/workflows/a.yml@v1.0.0",
+        f"octo-org/repo/.github/workflows/b.yml@{sha}",
+    ]
+
+
+def test_release_pins_reusable_workflow_calls() -> None:
+    text = (WORKFLOWS / "release.yml").read_text()
+    assert _unpinned_reusable_calls(text) == []
 
 
 def test_release_keeps_expressions_out_of_run_scripts() -> None:

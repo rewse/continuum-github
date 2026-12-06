@@ -13,8 +13,8 @@ USE_LINE = re.compile(
     r"^\s*(?:- )?uses: (?P<action>[^@\s]+)@(?P<sha>[0-9a-f]{40})  # (?P<version>\S+)$",
     re.MULTILINE,
 )
-TAGGED_USE_LINE = re.compile(
-    r"^\s*(?:- )?uses: (?P<action>[^@\s]+)@(?P<version>v\d+\.\d+\.\d+)$",
+USE_REF_LINE = re.compile(
+    r"^\s*(?:- )?uses: (?P<action>[^@\s]+)@(?P<ref>\S+)",
     re.MULTILINE,
 )
 WORKFLOWS = ROOT / ".github" / "workflows"
@@ -66,12 +66,25 @@ def test_actions_are_composite_and_pin_every_use() -> None:
         assert all(VERSION_COMMENT.search(line) for line in lines), lines
 
 
-def _workflow_versions() -> dict[str, set[str]]:
+def _workflow_versions(paths: list[Path] | None = None) -> dict[str, set[str]]:
     versions: dict[str, set[str]] = {}
-    for path in sorted(WORKFLOWS.glob("*.yml")):
-        for match in TAGGED_USE_LINE.finditer(path.read_text()):
-            versions.setdefault(match["action"], set()).add(match["version"])
+    for path in paths if paths is not None else sorted(WORKFLOWS.glob("*.yml")):
+        for match in USE_REF_LINE.finditer(path.read_text()):
+            versions.setdefault(match["action"], set()).add(match["ref"])
     return versions
+
+
+def test_workflow_versions_read_every_pinned_use(tmp_path: Path) -> None:
+    workflow = tmp_path / "ci.yml"
+    workflow.write_text(
+        "    steps:\n"
+        "      - uses: octo-org/tagged@v1.2.3  # a trailing note\n"
+        f"      - uses: octo-org/pinned@{'a' * 40}  # v4.5.6\n"
+    )
+    assert _workflow_versions([workflow]) == {
+        "octo-org/tagged": {"v1.2.3"},
+        "octo-org/pinned": {"a" * 40},
+    }
 
 
 def test_actions_pin_shared_uses_at_the_workflows_locked_commits() -> None:
