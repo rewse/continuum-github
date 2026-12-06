@@ -417,9 +417,10 @@ def _create(
 ) -> None:
     """Files the issue for candidate and has its mention posted.
 
-    An urgent issue gets a comment with mention unless mention is empty.
-    When writes_sections, fill_sections posts it with the summary, so the
-    issue is filed with pending_mention; otherwise it is posted at once.
+    An urgent issue gets a comment with mention unless mention is empty,
+    and is filed with pending_mention until the comment is posted. When
+    writes_sections, fill_sections posts it with the summary; otherwise it
+    is posted at once, and a later sync posts it when this comment fails.
     """
     full = full_detection(
         targets,
@@ -438,9 +439,7 @@ def _create(
         else dataclasses.replace(full, extra_finding_ids=candidate.extra_finding_ids)
     )
     notify = detection.urgent and bool(mention)
-    state = dataclasses.replace(
-        initial_state(detection), pending_mention=notify and writes_sections
-    )
+    state = dataclasses.replace(initial_state(detection), pending_mention=notify)
     number, _ = github.create_issue(
         issue_title(detection),
         fit_body(issue_body(detection, state, None)),
@@ -449,6 +448,8 @@ def _create(
     )
     if notify and not writes_sections:
         github.comment(number, urgent_filed_notice(mention))
+        state = dataclasses.replace(state, pending_mention=False)
+        github.update_issue(number, body=fit_body(issue_body(detection, state, None)))
 
 
 def run_sync(
@@ -527,6 +528,7 @@ def run_sync(
         statuses,
         {site.pentest: site.domain for site in targets.sites},
         mention,
+        writes_sections,
     )
 
     created = 0

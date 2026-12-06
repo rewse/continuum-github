@@ -70,7 +70,8 @@ Summary がないときは表から始まる。Summary の本文は今と同じ�
 
 状態に `pending_mention: bool = False` を足す。この印が立っている issue は、作成時に urgent で、mention のコメントがまだ付いていない。旧い状態マーカーにはこのキーがないので False と読まれ、既存の issue にはコメントが付かない。
 
-- 作成時（`sync._create`）: urgent で mention が空でないとき、Bedrock がオンなら `pending_mention=True` で作る。オフなら作成直後に `<mention> This finding is urgent.` をコメントする。sync が Bedrock のオンとオフを知れるように、`sync/action.yml` の Sync findings ステップに `BEDROCK_MODEL_ID` を渡し、`run_sync` に引数を足す。
+- 作成時（`sync._create`）: urgent で mention が空でないとき、`pending_mention=True` で作る。Bedrock がオフなら、作成直後に `<mention> This finding is urgent.` をコメントし、`pending_mention=False` にした本文に書き換える。sync が Bedrock のオンとオフを知れるように、`sync/action.yml` の Sync findings ステップに `BEDROCK_MODEL_ID` を渡し、`run_sync` と `plan_sync` に引数を足す。
+- Bedrock がオフの sync（`reconcile`）: 開いていて `pending_mention` が立っている issue に `<mention> This finding is urgent.` をコメントし、`pending_mention=False` にする。作成直後のコメントが失敗した issue は、これで次の sync が通知する。
 - `sections` が Summary を書けたとき: `pending_mention` が立っていて今も urgent なら、本文の書き換えの前に `<mention> <Summary>` をコメントする。Summary の本文は本文と同じく `escape_text` を通す。そのうえで `pending_mention=False` にした状態で本文を書き換える。
 - `sections` が失敗したとき（`Failure`）: `pending_mention` が立っていて今も urgent なら、`<mention> This finding is urgent.` をコメントし、`pending_mention=False` にした状態でフォールバックの本文を書く。フォールバックの本文を書き直すのは今は注記の理由が変わったときだけだが、`pending_mention` を下ろすときは理由が同じでも書き直す。
 - `sections` が詳細を読めなかったとき（`detection is None`）: 今と同じく何もせず、次の実行に回す。

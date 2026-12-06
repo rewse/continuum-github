@@ -156,7 +156,7 @@ A finding is filed once its result is settled:
 | code-vuln | Continuum's issue reaches status `COMPLETED`, because its severity is provisional until then |
 | pentest | Its validation ends, or its job completes if validation never ends |
 
-An issue is `urgent` when the finding is Critical, or High and confirmed by validation. Every code-vuln finding is confirmed, so all of its High findings are urgent. When the `mention` input is set, the issue body carries no mention; a comment does, so that the first line of the notification says what the finding is. When `bedrock-model-id` is set, the comment on a new urgent issue waits for the Summary and reads `@example-user <Summary>`, or `@example-user This finding is urgent.` if the model cannot write it. Without a model, the issue gets the second comment when it is filed. An issue that becomes urgent later gets `@example-user This finding is now urgent.`
+An issue is `urgent` when the finding is Critical, or High and confirmed by validation. Every code-vuln finding is confirmed, so all of its High findings are urgent. When the `mention` input is set, the issue body carries no mention; a comment does, so that the first line of the notification says what the finding is. When `bedrock-model-id` is set, the comment on a new urgent issue waits for the Summary and reads `@example-user <Summary>`, or `@example-user This finding is urgent.` if the model cannot write it. Without a model, the issue gets the `@example-user This finding is urgent.` comment when it is filed. An issue that becomes urgent later, or is reopened while urgent, gets `@example-user This finding is now urgent.`
 
 The `sync` action files an issue with the scan's details first. When `bedrock-model-id` is set, it then asks the model to add Summary, Why it matters, and Risk if left unresolved sections. The body then starts with the Summary, without a heading, followed by the other two sections, the metadata table, and the details. The model gets every detail except a pentest's Attack script, because Bedrock's safety filter tends to block prompts that carry one. If the model fails after the retries, the issue keeps only the details and ends with a note saying so, and each later run tries again until one succeeds. Setting `bedrock-model-id` later adds the sections to open issues that lack them, and clearing it leaves written sections in place.
 
@@ -165,6 +165,18 @@ The `sync` action files an issue with the scan's details first. When `bedrock-mo
 With `bedrock-model-id` set, the body of a code-review issue looks like this. The finding is made up, and the state marker at the end is shortened:
 
 ```markdown
+The export endpoint puts the `sort` query parameter into an SQL statement without checking it, so a request can run its own SQL.
+
+<!-- continuum-summary-end -->
+
+## Why it matters
+
+Anyone who can call the endpoint can read tables other than the one being exported, including user records.
+
+## Risk if left unresolved
+
+An attacker can copy the whole database, and the leak is hard to notice because the requests look like normal exports.
+
 | Field | Value |
 |---|---|
 | Severity | HIGH |
@@ -174,18 +186,6 @@ With `bedrock-model-id` set, the body of a code-review issue looks like this. Th
 | Confidence | HIGH |
 | Detected | 2026-11-16T03:12:45+00:00 |
 | Continuum ID | 0f3c9a6e-5b1d-4e2a-9c7f-2d8e4b6a1c03 |
-
-## Summary
-
-The export endpoint puts the `sort` query parameter into an SQL statement without checking it, so a request can run its own SQL.
-
-## Why it matters
-
-Anyone who can call the endpoint can read tables other than the one being exported, including user records.
-
-## Risk if left unresolved
-
-An attacker can copy the whole database, and the leak is hard to notice because the requests look like normal exports.
 
 <details><summary>Details from Continuum</summary>
 

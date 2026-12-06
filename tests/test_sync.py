@@ -1314,3 +1314,51 @@ def test_fill_sections_drops_the_pending_mention_without_a_mention() -> None:
     )
     assert github.comments == []
     assert _state(github.bodies[1]).pending_mention is False
+
+
+def test_failed_creation_comment_leaves_the_pending_mention() -> None:
+    class FailingComment(FakeGitHub):
+        def comment(self, number: int, body: str) -> None:
+            raise _http_error()
+
+    github = FailingComment()
+    detection = _urgent("k1")
+    counts = run_sync(
+        TARGETS,
+        github,
+        FakePentest(
+            scans={"weekly-x": _scan((detection,))}, detections={"f1": detection}
+        ),
+        FakeCodeVuln(),
+        FakeCodeReview(),
+        mention="@octocat",
+    )
+    assert counts.failed == 1
+    (body,) = github.bodies.values()
+    assert _state(body).pending_mention is True
+
+
+def _sync_pending(writes_sections: bool) -> FakeGitHub:
+    github = FakeGitHub(issues=[_pending_item(pending_mention=True)])
+    run_sync(
+        TARGETS,
+        github,
+        FakePentest(scans={"weekly-x": _scan((), found=(_urgent("k1"),))}),
+        FakeCodeVuln(),
+        FakeCodeReview(),
+        mention="@octocat",
+        writes_sections=writes_sections,
+    )
+    return github
+
+
+def test_sync_posts_a_pending_mention_when_bedrock_is_off() -> None:
+    github = _sync_pending(writes_sections=False)
+    assert github.comments == [(1, "@octocat This finding is urgent.")]
+    assert _state(github.bodies[1]).pending_mention is False
+
+
+def test_sync_leaves_a_pending_mention_to_fill_sections_when_bedrock_is_on() -> None:
+    github = _sync_pending(writes_sections=True)
+    assert github.comments == []
+    assert all(_state(body).pending_mention for body in github.bodies.values())

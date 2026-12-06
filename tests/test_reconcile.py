@@ -1153,5 +1153,6 @@ def test_urgent_issue_keeps_the_pending_mention_without_a_comment() -> None:
         {},
         STATUSES,
         mention="@octocat",
+        writes_sections=True,
     )
     assert all(update.state.pending_mention for update in plan.updates)

@@ -21,6 +21,7 @@ from continuum_github.render import SITE_PREFIX
 from continuum_github.render import URGENT
 from continuum_github.render import severity_label
 from continuum_github.render import site_label
+from continuum_github.render import urgent_filed_notice
 from continuum_github.render import urgent_notice
 from continuum_github.state import IssueState
 from continuum_github.statuses import BACKLOG
@@ -70,9 +71,17 @@ class SyncPlan:
 class _Draft:
     """Accumulates the changes to one issue before they become an Update."""
 
-    def __init__(self, record: Record, statuses: StatusMap, mention: str) -> None:
+    def __init__(
+        self,
+        record: Record,
+        statuses: StatusMap,
+        mention: str,
+        writes_sections: bool = False,
+    ) -> None:
         self.record = record
         self.urgent_notice = urgent_notice(mention)
+        self.mention = mention
+        self.writes_sections = writes_sections
         self.state = record.state
         self.labels = set(record.labels)
         self.initial_status = statuses.name_of(record.status_id)
@@ -123,6 +132,12 @@ class _Draft:
         # A comment that announces the urgency, or the end of it, takes the
         # place of the mention comment that fill_sections would post.
         if not self.state.urgent or self.urgent_notice in self.comments:
+            self.set(pending_mention=False)
+        # Without fill_sections, sync posts the mention comment that an
+        # earlier run could not post right after filing the issue.
+        if self.state.pending_mention and self.open and not self.writes_sections:
+            if self.mention:
+                self.comment(urgent_filed_notice(self.mention))
             self.set(pending_mention=False)
         add = frozenset(self.labels - self.record.labels)
         remove = frozenset(self.record.labels - self.labels)
@@ -418,6 +433,7 @@ def plan_sync(
     statuses: StatusMap,
     site_domains: Mapping[str, str] | None = None,
     mention: str = "",
+    writes_sections: bool = False,
 ) -> SyncPlan:
     """Returns the issues to create and the changes to existing issues.
 
@@ -426,12 +442,14 @@ def plan_sync(
     duplicate to the issue it duplicates, revalidations maps revalidation
     job IDs to their results, statuses gives the names of the issue status
     ids, and site_domains maps pentest titles to the domains of their sites.
-    mention leads the comment on an issue that becomes urgent.
+    mention leads the comment on an issue that becomes urgent. Without
+    writes_sections, an open issue with pending_mention gets
+    urgent_filed_notice, since no fill_sections run will post it.
     """
     site_domains = site_domains or {}
     by_number = {record.number: record for record in records}
     drafts = {
-        record.number: _Draft(record, statuses, mention)
+        record.number: _Draft(record, statuses, mention, writes_sections)
         for record in sorted(records, key=lambda record: record.number)
         if record.state.merged_into is None
     }
