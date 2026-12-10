@@ -1,0 +1,21 @@
+# node-html-parser 9.0.17, required by visual-explainer, accepts only
+# css-select ^5.1.0, which pins css-what ^6.1.0, while the fix is in css-what
+# 8.1.0, an ESM-only major that css-select 5 cannot load via overrides.
+# node-html-parser is used only by visual-explainer's PPTX export, which this
+# action never runs, and that export passes only fixed selectors, so no
+# untrusted selector reaches css-what and none of these advisories is
+# reachable.
+[[IgnoredVulns]]
+id = "GHSA-2xp8-p559-r942"
+effectiveUntil = 2027-03-10
+reason = "css-what 6 under visual-explainer is reached only by the unused PPTX export with fixed selectors"
+
+[[IgnoredVulns]]
+id = "GHSA-4x64-245j-54h4"
+effectiveUntil = 2027-03-10
+reason = "css-what 6 under visual-explainer is reached only by the unused PPTX export with fixed selectors"
+
+[[IgnoredVulns]]
+id = "GHSA-9j36-46c5-8qff"
+effectiveUntil = 2027-03-10
+reason = "css-what 6 under visual-explainer is reached only by the unused PPTX export with fixed selectors"
