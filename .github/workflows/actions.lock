@@ -19,7 +19,7 @@ workflows:
     '.github/workflows/pullfrog.yml':
         - 'actions/checkout@v7.0.1'
         - 'astral-sh/setup-uv@v10.4.0'
-        - 'pullfrog/pullfrog@v0.1.152'
+        - 'pullfrog/pullfrog@v0.1.167'
         - 'rewse/actions@v2.0.1'
     '.github/workflows/release.yml':
         - 'actions/checkout@v7.0.1'
@@ -65,9 +65,9 @@ dependencies:
         commit: 'sha1-a9a95522b26fe6403f7bb24031f21fb573d0f5ff'
         owner_id: 24392180
         repo_id: 377964066
-    'pullfrog/pullfrog@v0.1.152':
-        ref: 'v0.1.152'
-        commit: 'sha1-3207e8e5d5908a538e44a1ccf36ef9e14002e400'
+    'pullfrog/pullfrog@v0.1.167':
+        ref: 'v0.1.167'
+        commit: 'sha1-4c869d474c6dbee54234b6d311124eedcec9729b'
         owner_id: 223181266
         repo_id: 1032749534
     'rewse/actions@v2.0.1':
