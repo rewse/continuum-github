@@ -32,18 +32,18 @@ jobs:
 
       # The pre-push hook runs pre-commit and the tests through uv and Safe Chain.
       - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: false
 
       - name: Setup Aikido Safe Chain
-        uses: rewse/actions/setup-safe-chain@v2.0.1
+        uses: rewse/actions/setup-safe-chain@v2.1.1
 
       # The pinned path installs only the CLI release this commit names. The
       # root action resolves the newest compatible npm release at run time,
       # outside the Dependabot cooldown.
       - name: Run agent
-        uses: pullfrog/pullfrog/pinned@v0.1.167
+        uses: pullfrog/pullfrog/pinned@v0.1.168
         with:
           prompt: ${{ inputs.prompt }}
         env:
