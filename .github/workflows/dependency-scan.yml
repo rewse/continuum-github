@@ -38,7 +38,7 @@ jobs:
           node-version: 24
 
       - name: Setup Aikido Safe Chain
-        uses: rewse/actions/setup-safe-chain@v2.3.2
+        uses: rewse/actions/setup-safe-chain@v2.3.3
 
       - name: Install dependencies with Aikido Safe Chain
         run: uv sync --locked --safe-chain-skip-minimum-package-age

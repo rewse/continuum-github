@@ -27,7 +27,7 @@ jobs:
           enable-cache: false
 
       - name: Setup Aikido Safe Chain
-        uses: rewse/actions/setup-safe-chain@v2.3.2
+        uses: rewse/actions/setup-safe-chain@v2.3.3
 
       # The 96-hour cooldown for the isolated build environment comes from
       # [tool.uv] exclude-newer in pyproject.toml.
