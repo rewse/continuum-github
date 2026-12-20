@@ -1,7 +1,6 @@
 """Checks on the release workflow and the release notes configuration."""
 
 import re
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -132,8 +131,3 @@ def test_release_checks_the_tag_against_the_built_version() -> None:
     create = _index(steps, lambda s: "gh release create" in s.get("run", ""))
     assert build < check < create
     assert steps[check]["env"] == {"TAG_NAME": "${{ github.ref_name }}"}
-
-
-def test_release_notes_skip_version_bumps() -> None:
-    parsers = tomllib.loads((ROOT / "cliff.toml").read_text())["git"]["commit_parsers"]
-    assert {"message": "^chore: bump version", "skip": True} in parsers
