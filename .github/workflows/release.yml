@@ -29,13 +29,20 @@ jobs:
       - name: Setup Aikido Safe Chain
         uses: rewse/actions/setup-safe-chain@v2.3.3
 
+      # The repository keeps a placeholder version, so the build reports the
+      # tag's version only after this step.
+      - name: Set the version from the tag
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: scripts/set_version.sh "$TAG_NAME"
+
       # The 96-hour cooldown for the isolated build environment comes from
       # [tool.uv] exclude-newer in pyproject.toml.
       - name: Build package
         run: uv build
 
-      # A tag pushed by hand can point at a commit whose __version__ differs,
-      # which would publish misnamed assets.
+      # Confirms that the written version reached the built wheel, so assets
+      # are never published under the placeholder version.
       - name: Check the tag against the built version
         env:
           TAG_NAME: ${{ github.ref_name }}

@@ -10,7 +10,7 @@ The actions run in the user's private repository, and their logs are visible to 
 
 ## Releases
 
-`make release-patch`, `make release-minor`, and `make release-major` run `scripts/bump_version.sh` with `--push`: they require a clean `main` in sync with origin, commit the new `__version__` in `src/continuum_github/__init__.py`, tag it `vX.Y.Z`, and push both, so run them only when asked. The tag push starts `release.yml`, which builds the package and creates the GitHub Release with notes that git-cliff builds from the Conventional Commits since the previous tag. Nothing is published to PyPI. Do not rename `release.yml`. The ruleset `Protect release tags` restricts creating, updating, and deleting `v*` tags to the repository admin role.
+`make release-patch`, `make release-minor`, and `make release-major` run `scripts/bump_version.sh` with `--push`: they require a clean `main` in sync with origin, compute the next version from the latest `vX.Y.Z` tag on origin, tag `HEAD`, and push only the tag, so run them only when asked. No release commit exists: `__version__` in `src/continuum_github/__init__.py` stays at the placeholder `0.0.0`, and `release.yml` runs `scripts/set_version.sh` to write the tag's version before building. The tag push starts `release.yml`, which builds the package, checks that the wheel carries the tag's version, and creates the GitHub Release with notes that git-cliff builds from the Conventional Commits since the previous tag. Nothing is published to PyPI. Do not rename `release.yml`. The ruleset `Protect release tags` restricts creating, updating, and deleting `v*` tags to the repository admin role.
 
 ## Validation
 
