@@ -168,8 +168,9 @@ def full_detection(
     """Reads a detection with its details.
 
     fallback_detected_at stands in for a pentest finding's missing creation
-    time. Returns None when the target is not in targets or the detection is
-    not found.
+    time. Returns None when the target is not in targets, when a code-vuln
+    key names an environment other than the target repository's, or when
+    the detection is not found.
     """
     if source == "pentest":
         site = _site(targets, target)
@@ -189,6 +190,13 @@ def full_detection(
         return None
     environment_id, _, issue_id = key.removeprefix(_CODE_VULN_PREFIX).partition("/")
     if not environment_id or not issue_id:
+        return None
+    # The key comes from an issue body that collaborators can edit, so it
+    # must not reach an environment outside the target repository's.
+    expected = code_vuln.environments().get(
+        environment_name(targets.owner, repository.name)
+    )
+    if environment_id != expected:
         return None
     return code_vuln.detection(repository, environment_id, issue_id)
 

@@ -679,7 +679,10 @@ def test_full_detection_reads_pentest_and_code_vuln_details() -> None:
     pentest_full = _det("k1", name="pentest full")
     code_full = replace(_det("cv:env-a/i-1"), source="code-vuln", name="code full")
     pentest = FakePentest(scans={}, detections={"f1": pentest_full})
-    code_vuln = FakeCodeVuln(detections={"i-1": code_full})
+    code_vuln = FakeCodeVuln(
+        environments={"example-org-ansible-playbooks": "env-a"},
+        detections={"i-1": code_full},
+    )
     assert (
         full_detection(
             TARGETS,
@@ -716,6 +719,33 @@ def test_full_detection_reads_pentest_and_code_vuln_details() -> None:
             "unknown",
             "k1",
             "f1",
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "environments",
+    [
+        {"example-org-ansible-playbooks": "env-a", "other-org-api": "env-b"},
+        {"other-org-api": "env-b"},
+    ],
+)
+def test_full_detection_rejects_a_code_vuln_key_of_another_environment(
+    environments: dict[str, str],
+) -> None:
+    code_full = replace(_det("cv:env-b/i-1"), source="code-vuln", name="code full")
+    code_vuln = FakeCodeVuln(environments=environments, detections={"i-1": code_full})
+    assert (
+        full_detection(
+            TARGETS,
+            FakePentest(scans={}),
+            code_vuln,
+            FakeCodeReview(),
+            "code-vuln",
+            "ansible-playbooks",
+            "cv:env-b/i-1",
+            "i-1",
         )
         is None
     )
