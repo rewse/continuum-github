@@ -37,7 +37,7 @@ runs:
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
 
     - name: Setup Aikido Safe Chain
-      uses: rewse/actions/setup-safe-chain@43536e7011bd4ab923afc423ea9a96e164a102f8  # v2.3.3
+      uses: rewse/actions/setup-safe-chain@f1c755cd2c3f1d85c36f5821950a38e4bd109575  # v2.3.5
 
     - name: Install dependencies
       shell: bash
